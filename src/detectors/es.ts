@@ -342,12 +342,191 @@ const DETECTORS: DetectorDefinition[] = [
   },
 ];
 
-export function detectSpanishPII(text: string): PiiMatch[] {
+export interface DetectSpanishPiiOptions {
+  ocrMode?: boolean;
+}
+
+const OCR_DIGIT_MAP: Record<string, string> = {
+  O: '0',
+  o: '0',
+  I: '1',
+  l: '1',
+  '|': '1',
+  S: '5',
+  s: '5',
+  B: '8',
+};
+
+function normalizeOcrDigits(str: string): string {
+  return str.replace(/[OoIl|SsB]/g, (ch) => OCR_DIGIT_MAP[ch] ?? ch);
+}
+
+const OCR_DIGIT_CHAR = '[0-9OoIl|SsB]';
+const OCR_IBAN_REGEX = new RegExp(`(?<![A-Za-z0-9])ES${OCR_DIGIT_CHAR}{2}(?:[\\s-]?${OCR_DIGIT_CHAR}){20}(?![A-Za-z0-9])`, 'gi');
+const OCR_NSS_REGEX = new RegExp(`(?<![\\dA-Za-z])${OCR_DIGIT_CHAR}{2}[\\s/-]?${OCR_DIGIT_CHAR}{8}[\\s/-]?${OCR_DIGIT_CHAR}{2}(?![\\dA-Za-z])`, 'g');
+const OCR_DNI_REGEX = new RegExp(`(?<![A-Za-z0-9])(?:${OCR_DIGIT_CHAR}{2}\\.${OCR_DIGIT_CHAR}{3}\\.${OCR_DIGIT_CHAR}{3}|${OCR_DIGIT_CHAR}{8})(?:[-]?[A-Za-z0-9]|\\s[A-Z0-9])(?![A-Za-z0-9])`, 'g');
+const OCR_NIE_REGEX = new RegExp(`(?<![A-Za-z0-9])[XYZxyz][-]?${OCR_DIGIT_CHAR}{7}(?:[-]?[A-Za-z]|\\s[A-Z])(?![A-Za-z0-9])`, 'g');
+
+interface OcrContextRule {
+  type: Layer1EntityType;
+  regex: RegExp;
+  normalize: (val: string) => string;
+  minDigits: number;
+}
+
+const OCR_CONTEXT_RULES: OcrContextRule[] = [
+  {
+    type: 'IBAN',
+    regex: /(?<![A-Za-z0-9])IBAN[:\s.#-]{1,6}(ES[A-Za-z0-9](?:[\s-]?[A-Za-z0-9]){17,23})(?![A-Za-z0-9])/gi,
+    normalize: (val) => val.replace(/[\s-]/g, '').toUpperCase(),
+    minDigits: 12,
+  },
+  {
+    type: 'IBAN',
+    regex: /(?<![A-Za-z0-9])Cuenta[:\s.#-]{1,6}(ES[A-Za-z0-9](?:[\s-]?[A-Za-z0-9]){17,23})(?![A-Za-z0-9])/gi,
+    normalize: (val) => val.replace(/[\s-]/g, '').toUpperCase(),
+    minDigits: 12,
+  },
+  {
+    type: 'CARD',
+    regex: /(?<![A-Za-z0-9])Tarjeta[:\s.#-]{1,6}([0-9OoIl|SsB](?:[\s-]?[0-9OoIl|SsB]){12,18})(?![A-Za-z0-9])/gi,
+    normalize: (val) => normalizeOcrDigits(val.replace(/[\s-]/g, '')),
+    minDigits: 10,
+  },
+  {
+    type: 'NSS',
+    regex: /(?<![A-Za-z0-9])(?:NSS|NUSS|Seguridad\s+Social)[:\s.#-]{1,6}([0-9OoIl|SsB]{2}[\s/-]?[0-9OoIl|SsB]{8}[\s/-]?[0-9OoIl|SsB]{2})(?![A-Za-z0-9])/gi,
+    normalize: (val) => normalizeOcrDigits(val.replace(/[\s/-]/g, '')),
+    minDigits: 8,
+  },
+  {
+    type: 'NIE',
+    regex: /(?<![A-Za-z0-9])NIE[:\s.#-]{1,6}([XYZxyz][-]?[0-9A-Za-z]{6,8}[-]?[0-9A-Za-z])(?![A-Za-z0-9])/gi,
+    normalize: (val) => val.replace(/[-\s]/g, '').toUpperCase(),
+    minDigits: 5,
+  },
+  {
+    type: 'CIF',
+    regex: /(?<![A-Za-z0-9])CIF[:\s.#-]{1,6}([ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw][-]?[0-9A-Za-z]{6,8}[-]?[0-9A-Za-z])(?![A-Za-z0-9])/gi,
+    normalize: (val) => val.replace(/[-\s]/g, '').toUpperCase(),
+    minDigits: 5,
+  },
+  {
+    type: 'DNI',
+    regex: /(?<![A-Za-z0-9])(?:DNI|NIF)[:\s.#-]{1,6}((?:[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}|[0-9A-Za-z]{7,9})[-]?[0-9A-Za-z])(?![A-Za-z0-9])/gi,
+    normalize: (val) => val.replace(/[.\-\s]/g, '').toUpperCase(),
+    minDigits: 5,
+  },
+];
+
+function collectOcrNormalizedMatches(
+  text: string,
+  type: Layer1EntityType,
+  regex: RegExp,
+  validate: ((raw: string) => boolean) | null,
+  normalizeCandidate: (raw: string) => string | null,
+): PiiMatch[] {
+  const results: PiiMatch[] = [];
+  regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const raw = match[0];
+    const start = match.index;
+    const normalized = normalizeCandidate(raw);
+    if (!normalized) continue;
+    if (validate && !validate(normalized)) continue;
+    results.push({
+      type,
+      raw,
+      canonical: normalized,
+      start,
+      end: start + raw.length,
+    });
+  }
+
+  return results;
+}
+
+function collectOcrContextualMatches(text: string): PiiMatch[] {
+  const results: PiiMatch[] = [];
+
+  for (const rule of OCR_CONTEXT_RULES) {
+    rule.regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = rule.regex.exec(text)) !== null) {
+      const captured = match[1];
+      if (!captured) continue;
+      const digitCount = (captured.match(/\d/g) || []).length;
+      if (digitCount < rule.minDigits) continue;
+
+      const offsetInFull = match[0].lastIndexOf(captured);
+      if (offsetInFull < 0) continue;
+
+      const start = match.index + offsetInFull;
+      results.push({
+        type: rule.type,
+        raw: captured,
+        canonical: rule.normalize(captured),
+        start,
+        end: start + captured.length,
+      });
+    }
+  }
+
+  return results;
+}
+
+function normalizeOcrDniCandidate(raw: string): string | null {
+  const cleaned = raw.replace(/[.\-\s]/g, '').toUpperCase();
+  if (cleaned.length !== 9) return null;
+  const digits = normalizeOcrDigits(cleaned.slice(0, 8));
+  if (!/^\d{8}$/.test(digits)) return null;
+  const checkChar = cleaned[8];
+  const checkCandidates = checkChar === '2'
+    ? ['2', 'Z']
+    : checkChar === '0'
+      ? ['0', 'Q']
+      : checkChar === '8'
+        ? ['8', 'B']
+        : [checkChar];
+  for (const ch of checkCandidates) {
+    const candidate = `${digits}${ch}`;
+    if (isValidDNI(candidate)) return candidate;
+  }
+  return null;
+}
+
+function normalizeOcrNieCandidate(raw: string): string | null {
+  const cleaned = raw.replace(/[-\s]/g, '').toUpperCase();
+  if (cleaned.length !== 9) return null;
+  const prefix = cleaned[0];
+  const digits = normalizeOcrDigits(cleaned.slice(1, 8));
+  if (!/^\d{7}$/.test(digits)) return null;
+  return `${prefix}${digits}${cleaned[8]}`;
+}
+
+export function detectSpanishPII(
+  text: string,
+  { ocrMode = false }: DetectSpanishPiiOptions = {},
+): PiiMatch[] {
   if (typeof text !== 'string' || text.length === 0) {
     return [];
   }
 
   const accepted: PiiMatch[] = [];
+
+  const pushNonOverlapping = (candidates: readonly PiiMatch[]): void => {
+    for (const candidate of candidates) {
+      const overlaps = accepted.some(
+        (existing) => candidate.start < existing.end && candidate.end > existing.start,
+      );
+      if (!overlaps) {
+        accepted.push(candidate);
+      }
+    }
+  };
 
   for (const detector of DETECTORS) {
     const candidates = collectMatches(
@@ -358,15 +537,47 @@ export function detectSpanishPII(text: string): PiiMatch[] {
       detector.normalize,
       detector.options,
     );
+    pushNonOverlapping(candidates);
+  }
 
-    for (const candidate of candidates) {
-      const overlaps = accepted.some(
-        (existing) => candidate.start < existing.end && candidate.end > existing.start,
-      );
-      if (!overlaps) {
-        accepted.push(candidate);
-      }
-    }
+  if (ocrMode) {
+    pushNonOverlapping(
+      collectOcrNormalizedMatches(
+        text,
+        'IBAN',
+        OCR_IBAN_REGEX,
+        isValidSpanishIBAN,
+        (raw) => `ES${normalizeOcrDigits(raw.replace(/[\s-]/g, '').slice(2))}`.toUpperCase(),
+      ),
+    );
+    pushNonOverlapping(
+      collectOcrNormalizedMatches(
+        text,
+        'NSS',
+        OCR_NSS_REGEX,
+        isValidSpanishNSS,
+        (raw) => normalizeOcrDigits(raw.replace(/[\s/-]/g, '')),
+      ),
+    );
+    pushNonOverlapping(
+      collectOcrNormalizedMatches(
+        text,
+        'DNI',
+        OCR_DNI_REGEX,
+        isValidDNI,
+        normalizeOcrDniCandidate,
+      ),
+    );
+    pushNonOverlapping(
+      collectOcrNormalizedMatches(
+        text,
+        'NIE',
+        OCR_NIE_REGEX,
+        isValidNIE,
+        normalizeOcrNieCandidate,
+      ),
+    );
+    pushNonOverlapping(collectOcrContextualMatches(text));
   }
 
   accepted.sort((a, b) => a.start - b.start);

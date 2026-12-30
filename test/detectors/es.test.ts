@@ -194,4 +194,35 @@ describe('detectSpanishPII', () => {
     assert.equal(matches[0].type, 'IBAN');
     assert.equal(matches[0].canonical, iban);
   });
+
+  it('detects OCR-corrupted Spanish IDs only when ocrMode is enabled', () => {
+    const ocrText = [
+      'DNI O0O00000T',
+      'IBAN ES91 21OO 0418 45O2 OOO5 1332',
+      'NIF: 12345678X',
+      'NSS: 28 12345678 99',
+      'CIF: B12345679',
+    ].join('\n');
+
+    // Strict mode skips OCR-corrupted tokens
+    const strictMatches = detectSpanishPII(ocrText, { ocrMode: false });
+    assert.equal(strictMatches.length, 0);
+
+    // OCR mode normalizes digit confusions and applies contextual fallbacks
+    const ocrMatches = detectSpanishPII(ocrText, { ocrMode: true });
+    assert.deepEqual(
+      ocrMatches.map((m) => ({ type: m.type, canonical: m.canonical })),
+      [
+        { type: 'DNI', canonical: '00000000T' },
+        { type: 'IBAN', canonical: 'ES9121000418450200051332' },
+        { type: 'DNI', canonical: '12345678X' },
+        { type: 'NSS', canonical: '281234567899' },
+        { type: 'CIF', canonical: 'B12345679' },
+      ],
+    );
+
+    // Plain words near labels must not trigger false positives
+    const benignOcr = detectSpanishPII('DNI válido\nCuenta corriente activa\nDOCUMENTO IMPORTANTE', { ocrMode: true });
+    assert.equal(benignOcr.length, 0);
+  });
 });

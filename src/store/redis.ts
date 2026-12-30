@@ -28,6 +28,8 @@ export interface SessionStore {
   getMapping(sessionId: string, tenantId?: string): Promise<SessionMapping | null>;
   saveMapping(sessionId: string, mapping: SessionMapping, ttl?: number, tenantId?: string): Promise<void>;
   deleteMapping(sessionId: string, tenantId?: string): Promise<void>;
+  getAttachmentCache(tenantId: string, sessionId: string, hash: string): Promise<unknown>;
+  saveAttachmentCache(tenantId: string, sessionId: string, hash: string, value: unknown, ttl?: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -37,6 +39,10 @@ const DEFAULT_CLEANUP_INTERVAL_MS = 60_000;
 
 function buildKey(keyPrefix: string, tenantId: string, sessionId: string): string {
   return `${keyPrefix}:${tenantId}:session:${sessionId}`;
+}
+
+function buildAttachmentCacheKey(keyPrefix: string, tenantId: string, sessionId: string, hash: string): string {
+  return `${keyPrefix}:${tenantId}:session:${sessionId}:att:${hash}`;
 }
 
 function createMemoryStore({
@@ -96,6 +102,33 @@ function createMemoryStore({
       entries.delete(key);
     },
 
+    async getAttachmentCache(tenantId: string, sessionId: string, hash: string): Promise<unknown> {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const entry = entries.get(key);
+      if (!entry) return null;
+
+      if (Date.now() >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+
+      return JSON.parse(entry.value) as unknown;
+    },
+
+    async saveAttachmentCache(
+      tenantId: string,
+      sessionId: string,
+      hash: string,
+      value: unknown,
+      ttl = ttlSeconds,
+    ): Promise<void> {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      entries.set(key, {
+        value: JSON.stringify(value),
+        expiresAt: Date.now() + ttl * 1000,
+      });
+    },
+
     async close(): Promise<void> {
       clearInterval(timer);
       entries.clear();
@@ -152,6 +185,24 @@ function createRedisStore({
     async deleteMapping(sessionId: string, tenantId = 'default'): Promise<void> {
       const key = buildKey(keyPrefix, tenantId, sessionId);
       await client.del(key);
+    },
+
+    async getAttachmentCache(tenantId: string, sessionId: string, hash: string): Promise<unknown> {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const raw = await client.get(key);
+      return raw ? (JSON.parse(raw) as unknown) : null;
+    },
+
+    async saveAttachmentCache(
+      tenantId: string,
+      sessionId: string,
+      hash: string,
+      value: unknown,
+      ttl = ttlSeconds,
+    ): Promise<void> {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const exSeconds = Math.max(1, Math.ceil(ttl));
+      await client.set(key, JSON.stringify(value), 'EX', exSeconds);
     },
 
     async close(): Promise<void> {
