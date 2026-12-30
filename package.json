@@ -1,0 +1,29 @@
+{
+  "name": "lokyproxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/adriamarti/loky-proxy#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adriamarti/loky-proxy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/adriamarti/loky-proxy/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.4.0",
+    "dotenv": "^16.4.7",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.2"
+  }
+}

@@ -1,0 +1,53 @@
+LokyProxy Non-Commercial Personal Use License
+
+Copyright (c) 2026 adriamarti
+Repository: https://github.com/adriamarti/loky-proxy
+
+This software and associated documentation files (the "Software") are licensed
+strictly under the following terms:
+
+1. PERMITTED USE (LOCAL, INDIVIDUAL, NON-COMMERCIAL ONLY)
+   Permission is granted to view, download, run, and modify the Software solely
+   for your own personal, individual, local, and non-commercial use (including
+   personal study, testing, evaluation, and private single-user self-hosting).
+
+2. PROHIBITED COMMERCIAL USE
+   Any direct or indirect commercial use of the Software is strictly prohibited
+   without a separate prior written commercial license from adriamarti. This
+   includes, without limitation, using the Software within a business, agency,
+   law firm, clinic, consultancy, or any other commercial entity for production,
+   internal business operations, client work, or revenue-generating activities.
+
+3. NO THIRD-PARTY SERVICE, HOSTING, OR REDISTRIBUTION AS A SERVICE
+   You may NOT offer, operate, host, manage, resell, sublicense, rent, lease,
+   or otherwise make the Software or its functionality available as a service
+   (SaaS, API, proxy, managed hosting, or shared instance) to any third party,
+   whether for a fee or free of charge.
+
+4. ATTRIBUTION AND NOTICES
+   All copies, forks, or derivative works of the Software must retain this
+   copyright notice and this entire license file unchanged.
+
+5. COMMERCIAL LICENSING
+   To request permission for commercial use or offering services to third
+   parties, please contact adriamarti via:
+   https://github.com/adriamarti/loky-proxy
+
+6. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+   FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+---
+
+Resumen en español (informativo; prevalece el texto anterior):
+- Copyright (c) 2026 adriamarti — https://github.com/adriamarti/loky-proxy
+- Permitido únicamente el uso personal, individual, local y no comercial.
+- Prohibido cualquier uso comercial (empresas, despachos, gestorías, clínicas
+  o actividades con ánimo de lucro) sin licencia comercial previa por escrito.
+- Prohibido ofrecer, alojar o poner este software o sus funcionalidades a
+  disposición de terceros como servicio (ya sea de pago o gratuito).
