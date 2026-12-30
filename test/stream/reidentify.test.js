@@ -110,4 +110,37 @@ describe('SSE re-identification stream', () => {
     const { content } = await collectSSEContent(createSSEReidentifyStream({}), events);
     assert.equal(content, 'Texto [DNI_1] normal');
   });
+
+  it('adds missing tool_calls[].index (Gemini format) and re-identifies arguments', async () => {
+    const reverse = { '[DNI_1]': '12345678Z' };
+    const chunk = `data: ${JSON.stringify({
+      id: 'chatcmpl-tool',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'gemini-3.5-flash-lite',
+      choices: [{
+        index: 0,
+        delta: {
+          role: 'assistant',
+          tool_calls: [{
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'lookup', arguments: '{"dni":"[DNI_1]"}' },
+          }],
+        },
+      }],
+    })}\n\n`;
+
+    const input = Readable.from([chunk, 'data: [DONE]\n\n']);
+    const chunks = [];
+    for await (const c of input.pipe(createSSEReidentifyStream(reverse))) {
+      chunks.push(c.toString('utf8'));
+    }
+
+    const dataLine = chunks.join('').split('\n').find((l) => l.startsWith('data: {'));
+    const parsed = JSON.parse(dataLine.slice(5).trim());
+    const toolCall = parsed.choices[0].delta.tool_calls[0];
+    assert.equal(toolCall.index, 0);
+    assert.equal(toolCall.function.arguments, '{"dni":"12345678Z"}');
+  });
 });

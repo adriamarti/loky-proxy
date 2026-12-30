@@ -213,9 +213,15 @@ export function createSSEReidentifyStream(reverseMap) {
             );
           }
           if (Array.isArray(delta.tool_calls)) {
-            for (const tc of delta.tool_calls) {
-              if (tc?.function && typeof tc.function.arguments === 'string') {
-                const key = `${idx}:${tc.index ?? 0}`;
+            for (let tcPos = 0; tcPos < delta.tool_calls.length; tcPos += 1) {
+              const tc = delta.tool_calls[tcPos];
+              if (!tc || typeof tc !== 'object') continue;
+              // Gemini's OpenAI-compatible stream omits tool_calls[].index, causing clients like OpenWebUI to drop them
+              if (tc.index === undefined || tc.index === null) {
+                tc.index = tcPos;
+              }
+              if (tc.function && typeof tc.function.arguments === 'string') {
+                const key = `${idx}:${tc.index}`;
                 tc.function.arguments = getOrCreateReplacer(toolArgReplacers, key, reverseMap).push(
                   tc.function.arguments,
                 );

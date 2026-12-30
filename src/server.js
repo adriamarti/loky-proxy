@@ -266,7 +266,7 @@ export function buildServer(config, deps = {}) {
         abortController.abort();
       }
     };
-    request.raw.on('close', onClose);
+    reply.raw.on('close', onClose);
 
     let upstreamRes;
     try {
@@ -280,7 +280,7 @@ export function buildServer(config, deps = {}) {
         signal: abortController.signal,
       });
     } catch (err) {
-      request.raw.off('close', onClose);
+      reply.raw.off('close', onClose);
       if (abortController.signal.aborted) {
         return reply;
       }
@@ -294,7 +294,7 @@ export function buildServer(config, deps = {}) {
     }
 
     if (!upstreamRes.ok) {
-      request.raw.off('close', onClose);
+      reply.raw.off('close', onClose);
       const contentType = upstreamRes.headers.get('content-type') || 'application/json';
       const errorText = await upstreamRes.text();
       return reply
@@ -315,7 +315,7 @@ export function buildServer(config, deps = {}) {
       const sourceStream = Readable.fromWeb(upstreamRes.body);
 
       pipeline(sourceStream, reidStream, (err) => {
-        request.raw.off('close', onClose);
+        reply.raw.off('close', onClose);
         if (err && !abortController.signal.aborted) {
           request.log.warn({ err: err.message, tenantId, sessionId }, 'SSE stream error');
         }
@@ -336,7 +336,7 @@ export function buildServer(config, deps = {}) {
     try {
       responseJson = await upstreamRes.json();
     } catch (err) {
-      request.raw.off('close', onClose);
+      reply.raw.off('close', onClose);
       request.log.error({ err: err.message }, 'Invalid JSON response from upstream');
       return reply.code(502).send({
         error: {
@@ -346,7 +346,7 @@ export function buildServer(config, deps = {}) {
       });
     }
 
-    request.raw.off('close', onClose);
+    reply.raw.off('close', onClose);
     const reidentified = reidentifyChatResponse(responseJson, mapping.reverse);
 
     return reply

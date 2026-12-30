@@ -5,6 +5,7 @@ import {
   anonymizeText,
   anonymizeTextAsync,
   createEmptyMapping,
+  detectKnownSessionEntities,
   findBinaryAttachments,
   mergeHybridMatches,
   reidentifyChatResponse,
@@ -61,6 +62,22 @@ describe('anonymizer engine', () => {
     assert.equal(res.text, '[PERSON_1] de [ORG_1] vive en [ADDRESS_1], DNI [DNI_1], tarjeta [CARD_1].');
     assert.deepEqual(res.counts, { PERSON: 1, ORG: 1, ADDRESS: 1, DNI: 1, CARD: 1 });
     assert.equal(reidentifyText(res.text, mapping.reverse), text);
+  });
+
+  it('deterministically re-redacts known session entities even when NER misses them on later turns', async () => {
+    const mapping = createEmptyMapping();
+    mapping.forward['PERSON:maría garcía lópez'] = '[PERSON_1]';
+    mapping.reverse['[PERSON_1]'] = 'María García López';
+    mapping.counters.PERSON = 1;
+
+    const emptyNer = { enabled: true, async detect() { return []; } };
+    const followUp = 'USER: Resume el caso de María García López y envía copia a maría garcía lópez.';
+
+    assert.equal(detectKnownSessionEntities(followUp, mapping).length, 2);
+    const res = await anonymizeTextAsync(followUp, mapping, { nerDetector: emptyNer });
+    assert.equal(res.text, 'USER: Resume el caso de [PERSON_1] y envía copia a [PERSON_1].');
+    assert.deepEqual(res.counts, { PERSON: 2 });
+    assert.equal(mapping.counters.PERSON, 1);
   });
 
   it('anonymizes multimodal messages and tool call arguments without mutating input', async () => {

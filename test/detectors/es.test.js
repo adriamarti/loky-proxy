@@ -128,6 +128,12 @@ describe('detectSpanishPII', () => {
 
     const noAddress = detectSpanishPII('Me gusta pasear por la calle cuando llueve y cruzar la plaza central.');
     assert.equal(noAddress.length, 0);
+
+    const multiline = detectSpanishPII('Domicilio: Calle de Alcalá 45, 3º B, 28014 Madrid\nUSER: siguiente pregunta');
+    assert.deepEqual(
+      multiline.map((m) => ({ type: m.type, raw: m.raw })),
+      [{ type: 'ADDRESS', raw: 'Calle de Alcalá 45, 3º B, 28014 Madrid' }],
+    );
   });
 
   it('detects Spanish legal entities and firm/clinic prefixes without false positives', () => {

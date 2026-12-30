@@ -16,33 +16,33 @@ const NIE_REGEX = /(?<![A-Za-z0-9])[XYZxyz][-]?\d{7}(?:[-]?[A-Za-z]|\s[A-Z])(?![
 const CIF_REGEX = /(?<![A-Za-z0-9])[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw][-]?\d{7}[-]?[0-9A-Ja-j](?![A-Za-z0-9])/g;
 
 const STREET_PREFIX = '(?:Calle|C\\/|C\\.|Avenida|Avda\\.?|Av\\.|Paseo|P[º°]|Plaza|Pza\\.?|Pl\\.|Ronda|Camino|Carretera|Ctra\\.?|Traves[ií]a|Travessera|Carrer|Rambla|Avinguda|Pla[çc]a|R[úu]a|Pasaje|Glorieta|Bulevar|Urbanizaci[oó]n|Urb\\.|Pol[ií]gono|Pol\\.)';
-const STREET_NAME = "(?:(?:(?:de|del|la|las|los|el|y|i)\\s+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)(?:\\s+(?:(?:(?:de|del|la|las|los|el|y|i)\\s+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)){0,5}";
-const STREET_NUMBER = '(?:,?\\s*(?:n\\.?[º°]|n[úu]m\\.?|num\\.?|#)?\\s*\\d{1,4}[A-Za-z]?|\\s+s\\/n)';
-const ADDRESS_DETAILS = "(?:,\\s*(?!\\d{5}\\b)(?:(?:portal|esc\\.?|escalera|planta|piso|puerta|pta\\.?|bloque|blq\\.?|bajo|entlo\\.?|entresuelo|[áa]tico|duplicado|dup\\.?|bis|izq\\.?|izda\\.?|izquierda|dcha\\.?|derecha|centro|[\\d]+[º°ª]?)(?:\\s+[\\p{L}\\dº°ª-]+){0,2}))*";
-const ADDRESS_POSTAL_CITY = "(?:,\\s*(?:0[1-9]|[1-4]\\d|5[0-2])\\d{3}\\s+[\\p{Lu}][\\p{L}'’-]+(?:\\s+(?:de|del|la|las|los|el|y|i|d'|l')?[\\p{L}'’-]+){0,2})?";
+const STREET_NAME = "(?:(?:(?:de|del|la|las|los|el|y|i)[ \\t]+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)(?:[ \\t]+(?:(?:(?:de|del|la|las|los|el|y|i)[ \\t]+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)){0,5}";
+const STREET_NUMBER = '(?:,?[ \\t]*(?:n\\.?[º°]|n[úu]m\\.?|num\\.?|#)?[ \\t]*\\d{1,4}[A-Za-z]?|[ \\t]+s\\/n)';
+const ADDRESS_DETAILS = "(?:,[ \\t]*(?!\\d{5}\\b)(?:(?:portal|esc\\.?|escalera|planta|piso|puerta|pta\\.?|bloque|blq\\.?|bajo|entlo\\.?|entresuelo|[áa]tico|duplicado|dup\\.?|bis|izq\\.?|izda\\.?|izquierda|dcha\\.?|derecha|centro|[\\d]+[º°ª]?)(?:[ \\t]+[\\p{L}\\dº°ª-]+){0,2}))*";
+const ADDRESS_POSTAL_CITY = "(?:,[ \\t]*(?:0[1-9]|[1-4]\\d|5[0-2])\\d{3}[ \\t]+[\\p{Lu}][\\p{L}'’-]+(?:[ \\t]+(?:de|del|la|las|los|el|y|i|d'|l')?[\\p{L}'’-]+){0,2})?";
 const ADDRESS_REGEX = new RegExp(
-  `(?<![\\p{L}\\d])${STREET_PREFIX}\\s+${STREET_NAME}${STREET_NUMBER}${ADDRESS_DETAILS}${ADDRESS_POSTAL_CITY}`,
+  `(?<![\\p{L}\\d])${STREET_PREFIX}[ \\t]+${STREET_NAME}${STREET_NUMBER}${ADDRESS_DETAILS}${ADDRESS_POSTAL_CITY}`,
   'giu',
 );
 
 const ORG_WORD = "[\\p{Lu}][\\p{L}0-9'’.-]*";
 const ORG_CONNECTOR = '(?:de|del|la|las|los|el|y|e|i|&)';
-const ORG_LEGAL_SUFFIX = '(?:S\\.L\\.U\\.|S\\.L\\.P\\.|S\\.L\\.L\\.|S\\.L\\.|S\\.A\\.U\\.|S\\.A\\.D\\.|S\\.A\\.|S\\.R\\.L\\.|S\\.C\\.P\\.|S\\.C\\.|C\\.B\\.|A\\.I\\.E\\.|S\\.?\\s*Coop\\.|S\\.L\\.U|S\\.L\\.P|S\\.L\\.L|S\\.L|S\\.A\\.U|S\\.A\\.D|S\\.A|S\\.R\\.L|S\\.C\\.P|C\\.B|A\\.I\\.E|SLU|SLP|SLL|SL|SAU|SAD|SA|SRL|SCP|CB|AIE)';
+const ORG_LEGAL_SUFFIX = '(?:S\\.L\\.U\\.|S\\.L\\.P\\.|S\\.L\\.L\\.|S\\.L\\.|S\\.A\\.U\\.|S\\.A\\.D\\.|S\\.A\\.|S\\.R\\.L\\.|S\\.C\\.P\\.|S\\.C\\.|C\\.B\\.|A\\.I\\.E\\.|S\\.?[ \\t]*Coop\\.|S\\.L\\.U|S\\.L\\.P|S\\.L\\.L|S\\.L|S\\.A\\.U|S\\.A\\.D|S\\.A|S\\.R\\.L|S\\.C\\.P|C\\.B|A\\.I\\.E|SLU|SLP|SLL|SL|SAU|SAD|SA|SRL|SCP|CB|AIE)';
 const ORG_LEGAL_SUFFIX_REGEX = new RegExp(
-  `(?<![\\p{L}\\d])${ORG_WORD}(?:\\s+(?:${ORG_CONNECTOR}\\s+)?${ORG_WORD}){0,5},?\\s+${ORG_LEGAL_SUFFIX}(?![\\p{L}\\d])`,
+  `(?<![\\p{L}\\d])${ORG_WORD}(?:[ \\t]+(?:${ORG_CONNECTOR}[ \\t]+)?${ORG_WORD}){0,5},?[ \\t]+${ORG_LEGAL_SUFFIX}(?![\\p{L}\\d])`,
   'gu',
 );
 
-const ORG_PREFIX = '(?:Despacho|Bufete|Gestor[ií]a|Asesor[ií]a|Cl[ií]nica|Consultorio|Notar[ií]a|Procuradur[ií]a|Inmobiliaria|Farmacia|Laboratorio|Centro\\s+M[eé]dico|Hospital|Fundaci[oó]n|Asociaci[oó]n|Cooperativa)';
+const ORG_PREFIX = '(?:Despacho|Bufete|Gestor[ií]a|Asesor[ií]a|Cl[ií]nica|Consultorio|Notar[ií]a|Procuradur[ií]a|Inmobiliaria|Farmacia|Laboratorio|Centro[ \\t]+M[eé]dico|Hospital|Fundaci[oó]n|Asociaci[oó]n|Cooperativa)';
 const ORG_PREFIX_WORD = `(?!${ORG_PREFIX}(?![\\p{L}\\d]))${ORG_WORD}`;
 const ORG_PREFIX_REGEX = new RegExp(
-  `(?<![\\p{L}\\d])${ORG_PREFIX}(?:\\s+(?:${ORG_CONNECTOR}\\s+)?${ORG_PREFIX_WORD}){1,5}(?![\\p{L}\\d])`,
+  `(?<![\\p{L}\\d])${ORG_PREFIX}(?:[ \\t]+(?:${ORG_CONNECTOR}[ \\t]+)?${ORG_PREFIX_WORD}){1,5}(?![\\p{L}\\d])`,
   'gu',
 );
 
-const ORG_NESTED_PREFIX_REGEX = new RegExp(`^.*?\\s+(?:de|del)\\s+(${ORG_PREFIX}\\s+.*)$`, 'u');
+const ORG_NESTED_PREFIX_REGEX = new RegExp(`^.*?[ \\t]+(?:de|del)[ \\t]+(${ORG_PREFIX}[ \\t]+.*)$`, 'u');
 
-const ORG_LEADING_STOPWORD_REGEX = /^(?:En|De|Del|El|La|Los|Las|Para|Por|Con|Sin|Sobre|Ante|Según|Entre|Desde|Hasta|A|Al|Como|Mi|Su|Tu|Nuestro|Nuestra)\s+/;
+const ORG_LEADING_STOPWORD_REGEX = /^(?:En|De|Del|El|La|Los|Las|Para|Por|Con|Sin|Sobre|Ante|Según|Entre|Desde|Hasta|A|Al|Como|Mi|Su|Tu|Nuestro|Nuestra)[ \t]+/;
 const BARE_ORG_SUFFIX_REGEX = new RegExp(`^${ORG_LEGAL_SUFFIX}$`, 'u');
 
 // Explicit Spanish mobile/landline groupings prevent matching IPv4 addresses or arbitrary punctuated numbers.

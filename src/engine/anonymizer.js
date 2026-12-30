@@ -1,6 +1,71 @@
 import { detectSpanishPII } from '../detectors/es.js';
 
 const PLACEHOLDER_REGEX = /\[[A-Z][A-Z0-9_]*_\d+\]/g;
+const PLACEHOLDER_TYPE_REGEX = /^\[([A-Z0-9_]+)_\d+\]$/;
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function detectKnownSessionEntities(text, mapping) {
+  if (typeof text !== 'string' || text.length === 0 || !mapping?.reverse) {
+    return [];
+  }
+
+  const knownEntries = [];
+  for (const [placeholder, raw] of Object.entries(mapping.reverse)) {
+    if (typeof raw !== 'string') continue;
+    const needle = raw.trim();
+    if (needle.length < 3) continue;
+    const typeMatch = PLACEHOLDER_TYPE_REGEX.exec(placeholder);
+    if (!typeMatch) continue;
+    knownEntries.push({
+      placeholder,
+      type: typeMatch[1],
+      needle,
+      canonical: needle.replace(/\s+/g, ' ').toLowerCase(),
+    });
+  }
+
+  if (knownEntries.length === 0) {
+    return [];
+  }
+
+  knownEntries.sort((a, b) => b.needle.length - a.needle.length);
+
+  const placeholderSpans = [];
+  PLACEHOLDER_REGEX.lastIndex = 0;
+  let phMatch;
+  while ((phMatch = PLACEHOLDER_REGEX.exec(text)) !== null) {
+    placeholderSpans.push({ start: phMatch.index, end: phMatch.index + phMatch[0].length });
+  }
+
+  const accepted = [];
+  for (const entry of knownEntries) {
+    const regex = new RegExp(`(?<![\\p{L}\\d])${escapeRegex(entry.needle)}(?![\\p{L}\\d])`, 'giu');
+    let match;
+    while ((match = regex.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      const overlapsPh = placeholderSpans.some((p) => start < p.end && end > p.start);
+      if (overlapsPh) continue;
+      const overlapsAccepted = accepted.some((a) => start < a.end && end > a.start);
+      if (overlapsAccepted) continue;
+
+      accepted.push({
+        type: entry.type,
+        raw: match[0],
+        canonical: entry.canonical,
+        existingPlaceholder: entry.placeholder,
+        start,
+        end,
+      });
+    }
+  }
+
+  accepted.sort((a, b) => a.start - b.start);
+  return accepted;
+}
 
 export function createEmptyMapping() {
   return {
@@ -75,7 +140,7 @@ function applyMatches(text, matches, mapping) {
 
   for (const match of matches) {
     const forwardKey = `${match.type}:${match.canonical}`;
-    let placeholder = mapping.forward[forwardKey];
+    let placeholder = match.existingPlaceholder || mapping.forward[forwardKey];
 
     if (!placeholder) {
       const nextIndex = (mapping.counters[match.type] || 0) + 1;
@@ -111,12 +176,15 @@ export async function anonymizeTextAsync(text, mapping, { nerDetector } = {}) {
   }
 
   const layer1Matches = detectSpanishPII(text);
+  const knownMatches = detectKnownSessionEntities(text, mapping);
+  const deterministicMatches = mergeHybridMatches(layer1Matches, knownMatches);
+
   if (!nerDetector?.enabled) {
-    return applyMatches(text, layer1Matches, mapping);
+    return applyMatches(text, deterministicMatches, mapping);
   }
 
   const layer2Matches = await nerDetector.detect(text);
-  const merged = mergeHybridMatches(layer1Matches, layer2Matches);
+  const merged = mergeHybridMatches(deterministicMatches, layer2Matches);
   return applyMatches(text, merged, mapping);
 }
 

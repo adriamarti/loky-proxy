@@ -131,4 +131,31 @@ describe('NER token merging and alignment', () => {
     assert.deepEqual(await detector.detect('María García'), []);
     assert.equal(detector.getStatus().enabled, false);
   });
+
+  it('blocks built-in PII label acronyms like DNI/IBAN/USER and strips trailing PERSON connectors', () => {
+    const text = 'María García López del despacho pregunta por su DNI, IBAN y rol USER.';
+    const spans = [
+      {
+        type: 'PERSON',
+        pieces: [
+          { text: 'María', isSubword: false },
+          { text: 'García', isSubword: false },
+          { text: 'López', isSubword: false },
+          { text: 'del', isSubword: false },
+        ],
+        score: 0.99,
+        start: null,
+        end: null,
+      },
+      { type: 'ORG', pieces: [{ text: 'DNI', isSubword: false }], score: 0.95, start: null, end: null },
+      { type: 'ORG', pieces: [{ text: 'IBAN', isSubword: false }], score: 0.95, start: null, end: null },
+      { type: 'LOC', pieces: [{ text: 'USER', isSubword: false }], score: 0.95, start: null, end: null },
+    ];
+
+    const aligned = alignEntitiesToText(text, spans);
+    assert.deepEqual(
+      aligned.map((m) => ({ type: m.type, raw: m.raw })),
+      [{ type: 'PERSON', raw: 'María García López' }],
+    );
+  });
 });

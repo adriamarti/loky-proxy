@@ -16,6 +16,14 @@ const LABEL_MAP = {
 
 const PLACEHOLDER_SPAN_REGEX = /\[[A-Z][A-Z0-9_]*_\d+\]/g;
 const LETTER_REGEX = /\p{L}/u;
+const TRAILING_PERSON_CONNECTOR_REGEX = /[ \t]+(?:de|del|la|las|los|el|y|e|i)$/iu;
+
+const DEFAULT_NER_STOPLIST = [
+  'dni', 'nie', 'cif', 'nif', 'iban', 'nss', 'nuss', 'bic', 'swift',
+  'rgpd', 'gdpr', 'aepd', 'user', 'assistant', 'system',
+  'json', 'html', 'xml', 'csv', 'pdf', 'docx', 'xlsx',
+  'url', 'api', 'http', 'https',
+];
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -214,7 +222,10 @@ export function alignEntitiesToText(text, spans, { allowlist = [] } = {}) {
   }
 
   const placeholderSpans = findPlaceholderSpans(text);
-  const allowlistSet = new Set(allowlist.map(normalizeCanonical));
+  const allowlistSet = new Set([
+    ...DEFAULT_NER_STOPLIST,
+    ...allowlist.map(normalizeCanonical),
+  ]);
   const aligned = [];
   let searchCursor = 0;
 
@@ -222,8 +233,17 @@ export function alignEntitiesToText(text, spans, { allowlist = [] } = {}) {
     const found = findSpanOffsets(text, span, searchCursor);
     if (!found) continue;
 
-    const { start, end } = expandToWordBoundaries(text, found.start, found.end);
-    const raw = text.slice(start, end);
+    let { start, end } = expandToWordBoundaries(text, found.start, found.end);
+    let raw = text.slice(start, end);
+
+    if (span.type === 'PERSON') {
+      const stripped = raw.replace(TRAILING_PERSON_CONNECTOR_REGEX, '');
+      if (stripped.length !== raw.length) {
+        end = start + stripped.length;
+        raw = stripped;
+      }
+    }
+
     if (raw.length < 2 || !LETTER_REGEX.test(raw)) continue;
 
     const overlapsPlaceholder = placeholderSpans.some(
