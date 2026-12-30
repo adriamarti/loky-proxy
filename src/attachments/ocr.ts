@@ -1,18 +1,81 @@
 import fs from 'node:fs';
+import type { OcrConfig } from '../config.ts';
 
-function extractWordsFromBlocks(data) {
-  const words = [];
+export interface BoundingBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface OcrWord {
+  text: string;
+  bbox: BoundingBox;
+  lineIndex: number;
+  confidence?: number | null;
+}
+
+export interface OcrResult {
+  text: string;
+  words: OcrWord[];
+}
+
+export interface OcrStatus {
+  enabled: boolean;
+  ready: boolean;
+  loading: boolean;
+  languages: string[];
+  error: string | null;
+}
+
+export interface OcrEngine {
+  enabled: boolean;
+  recognize(imageBuffer: Buffer): Promise<OcrResult>;
+  warmup(): Promise<void>;
+  getStatus(): OcrStatus;
+  close(): Promise<void>;
+}
+
+export interface OcrLogger {
+  info?: (...args: unknown[]) => void;
+  error?: (...args: unknown[]) => void;
+}
+
+interface TesseractWorkerLike {
+  recognize(
+    image: Buffer,
+    options?: Record<string, unknown>,
+    output?: Record<string, unknown>,
+  ): Promise<{ data?: { text?: string; blocks?: unknown[] | null } }>;
+  terminate?: () => Promise<unknown>;
+}
+
+export interface OcrDeps {
+  createWorker?: (languages: string[], cacheDir: string | null) => Promise<TesseractWorkerLike>;
+  logger?: OcrLogger;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function extractWordsFromBlocks(data: { blocks?: unknown[] | null } | undefined): OcrWord[] {
+  const words: OcrWord[] = [];
   let lineIndex = 0;
 
-  const blocks = Array.isArray(data?.blocks) ? data.blocks : [];
-  for (const block of blocks) {
-    const paragraphs = Array.isArray(block?.paragraphs) ? block.paragraphs : [];
-    for (const paragraph of paragraphs) {
-      const lines = Array.isArray(paragraph?.lines) ? paragraph.lines : [];
-      for (const line of lines) {
-        const lineWords = Array.isArray(line?.words) ? line.words : [];
+  for (const rawBlock of asArray(data?.blocks)) {
+    const block = rawBlock as { paragraphs?: unknown[] };
+    for (const rawParagraph of asArray(block?.paragraphs)) {
+      const paragraph = rawParagraph as { lines?: unknown[] };
+      for (const rawLine of asArray(paragraph?.lines)) {
+        const line = rawLine as { words?: unknown[] };
         let emittedOnLine = false;
-        for (const word of lineWords) {
+        for (const rawWord of asArray(line?.words)) {
+          const word = rawWord as {
+            text?: unknown;
+            bbox?: Partial<BoundingBox>;
+            confidence?: unknown;
+          };
           const text = typeof word?.text === 'string' ? word.text.trim() : '';
           if (!text) continue;
           const bbox = word?.bbox;
@@ -28,10 +91,10 @@ function extractWordsFromBlocks(data) {
           words.push({
             text,
             bbox: {
-              x0: bbox.x0,
-              y0: bbox.y0,
-              x1: bbox.x1,
-              y1: bbox.y1,
+              x0: bbox.x0 as number,
+              y0: bbox.y0 as number,
+              x1: bbox.x1 as number,
+              y1: bbox.y1 as number,
             },
             lineIndex,
             confidence: typeof word.confidence === 'number' ? word.confidence : null,
@@ -48,16 +111,19 @@ function extractWordsFromBlocks(data) {
   return words;
 }
 
-async function defaultCreateWorker(languages, cacheDir) {
+async function defaultCreateWorker(
+  languages: string[],
+  cacheDir: string | null,
+): Promise<TesseractWorkerLike> {
   const { createWorker } = await import('tesseract.js');
   if (cacheDir) {
     fs.mkdirSync(cacheDir, { recursive: true });
   }
   const options = cacheDir ? { cachePath: cacheDir } : {};
-  return createWorker(languages, 1, options);
+  return createWorker(languages, 1, options) as unknown as TesseractWorkerLike;
 }
 
-export function createOcrEngine(ocrConfig = {}, deps = {}) {
+export function createOcrEngine(ocrConfig: Partial<OcrConfig> = {}, deps: OcrDeps = {}): OcrEngine {
   const enabled = ocrConfig.enabled ?? true;
   const languages = Array.isArray(ocrConfig.languages) && ocrConfig.languages.length > 0
     ? ocrConfig.languages
@@ -86,14 +152,14 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
     };
   }
 
-  let worker = null;
-  let loadPromise = null;
+  let worker: TesseractWorkerLike | null = null;
+  let loadPromise: Promise<TesseractWorkerLike> | null = null;
   let loading = false;
-  let lastError = null;
+  let lastError: string | null = null;
   let closed = false;
-  let queue = Promise.resolve();
+  let queue: Promise<unknown> = Promise.resolve();
 
-  async function ensureLoaded() {
+  async function ensureLoaded(): Promise<TesseractWorkerLike> {
     if (worker) return worker;
     if (closed) {
       throw new Error('OCR engine is closed');
@@ -110,9 +176,9 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
           logger?.info?.({ languages }, 'Local Tesseract OCR worker ready');
           return created;
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
           loading = false;
-          lastError = err?.message || String(err);
+          lastError = err instanceof Error ? err.message : String(err);
           loadPromise = null;
           logger?.error?.({ languages, err: lastError }, 'Failed to initialize Tesseract OCR worker');
           throw err;
@@ -121,7 +187,7 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
     return loadPromise;
   }
 
-  function runSerialized(task) {
+  function runSerialized<T>(task: () => Promise<T>): Promise<T> {
     const result = queue.then(task, task);
     queue = result.catch(() => {});
     return result;
@@ -130,7 +196,7 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
   return {
     enabled: true,
 
-    async warmup() {
+    async warmup(): Promise<void> {
       try {
         await ensureLoaded();
       } catch {
@@ -138,7 +204,7 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
       }
     },
 
-    async recognize(imageBuffer) {
+    async recognize(imageBuffer: Buffer): Promise<OcrResult> {
       if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
         return { text: '', words: [] };
       }
@@ -155,7 +221,7 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
       });
     },
 
-    getStatus() {
+    getStatus(): OcrStatus {
       return {
         enabled: true,
         ready: Boolean(worker),
@@ -165,7 +231,7 @@ export function createOcrEngine(ocrConfig = {}, deps = {}) {
       };
     },
 
-    async close() {
+    async close(): Promise<void> {
       closed = true;
       await queue;
       if (worker && typeof worker.terminate === 'function') {

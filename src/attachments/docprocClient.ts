@@ -1,6 +1,68 @@
-import { AttachmentError } from './inspect.js';
+import type { DocprocConfig } from '../config.ts';
+import { AttachmentError } from './inspect.ts';
+import type { BoundingBox, OcrWord } from './ocr.ts';
 
-export function createDocprocClient(docprocConfig = {}, deps = {}) {
+export interface VisualPiiItem {
+  type: string;
+  bbox: BoundingBox;
+  confidence?: number;
+}
+
+export interface DocprocImageAnalysis {
+  width: number;
+  height: number;
+  text: string;
+  words: OcrWord[];
+  visualPii: VisualPiiItem[];
+}
+
+export interface DocprocPdfPage {
+  pageNumber: number;
+  text: string;
+  usedOcr: boolean;
+}
+
+export interface DocprocPdfExtraction {
+  numPages: number;
+  pages: DocprocPdfPage[];
+}
+
+export interface DocprocStatus {
+  enabled: boolean;
+  host?: string;
+  detectFaces?: boolean;
+  detectQr?: boolean;
+  detectSignatures?: boolean;
+  timeoutMs?: number;
+}
+
+export interface DocprocLogger {
+  error?: (...args: unknown[]) => void;
+}
+
+export interface DocprocClientDeps {
+  fetchImpl?: typeof globalThis.fetch;
+  logger?: DocprocLogger;
+}
+
+export interface DocprocClient {
+  enabled: boolean;
+  analyzeImage?(imageBuffer: Buffer, options?: { maxDimension?: number }): Promise<DocprocImageAnalysis>;
+  extractPdfPages?(
+    pdfBuffer: Buffer,
+    options?: { maxPages?: number; minDigitalChars?: number; scale?: number },
+  ): Promise<DocprocPdfExtraction>;
+  renderPdfToPngBuffers?(
+    pdfBuffer: Buffer,
+    options?: { maxPages?: number; scale?: number },
+  ): Promise<Buffer[]>;
+  getStatus(): DocprocStatus;
+}
+
+export function createDocprocClient(
+  docprocConfig: Partial<DocprocConfig> = {},
+  deps: DocprocClientDeps = {},
+): DocprocClient {
   const rawUrl = typeof docprocConfig.url === 'string' ? docprocConfig.url.trim() : '';
   if (!rawUrl) {
     return {
@@ -21,13 +83,13 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const logger = deps.logger;
 
-  async function postJson(endpoint, payload) {
-    const headers = { 'content-type': 'application/json' };
+  async function postJson<T>(endpoint: string, payload: Record<string, unknown>): Promise<T> {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (authToken) {
       headers.authorization = `Bearer ${authToken}`;
     }
 
-    let res;
+    let res: Response;
     try {
       res = await fetchImpl(`${baseUrl}${endpoint}`, {
         method: 'POST',
@@ -36,7 +98,8 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
-      logger?.error?.({ endpoint, host: parsedUrl.host, err: err.message }, 'docproc request failed');
+      const message = err instanceof Error ? err.message : String(err);
+      logger?.error?.({ endpoint, host: parsedUrl.host, err: message }, 'docproc request failed');
       throw new AttachmentError(
         503,
         'attachment_processing_unavailable',
@@ -48,7 +111,7 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
       let errorCode = 'attachment_processing_unavailable';
       let errorMessage = `Document processing sidecar returned HTTP ${res.status}`;
       try {
-        const body = await res.json();
+        const body = (await res.json()) as { error?: { code?: string; message?: string } };
         if (body?.error?.code) errorCode = String(body.error.code);
         if (body?.error?.message) errorMessage = String(body.error.message);
       } catch {
@@ -68,9 +131,10 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
     }
 
     try {
-      return await res.json();
+      return (await res.json()) as T;
     } catch (err) {
-      logger?.error?.({ endpoint, err: err.message }, 'Invalid JSON response from docproc');
+      const message = err instanceof Error ? err.message : String(err);
+      logger?.error?.({ endpoint, err: message }, 'Invalid JSON response from docproc');
       throw new AttachmentError(
         503,
         'attachment_processing_unavailable',
@@ -82,8 +146,11 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
   return {
     enabled: true,
 
-    async analyzeImage(imageBuffer, { maxDimension = 4096 } = {}) {
-      const data = await postJson('/v1/analyze-image', {
+    async analyzeImage(
+      imageBuffer: Buffer,
+      { maxDimension = 4096 }: { maxDimension?: number } = {},
+    ): Promise<DocprocImageAnalysis> {
+      const data = await postJson<Partial<DocprocImageAnalysis>>('/v1/analyze-image', {
         image_base64: imageBuffer.toString('base64'),
         max_dimension: maxDimension,
         detect_faces: detectFaces,
@@ -92,16 +159,23 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
       });
 
       return {
-        width: data.width,
-        height: data.height,
+        width: Number(data.width || 0),
+        height: Number(data.height || 0),
         text: typeof data.text === 'string' ? data.text : '',
         words: Array.isArray(data.words) ? data.words : [],
         visualPii: Array.isArray(data.visualPii) ? data.visualPii : [],
       };
     },
 
-    async extractPdfPages(pdfBuffer, { maxPages = 30, minDigitalChars = 30, scale = 2.0 } = {}) {
-      const data = await postJson('/v1/extract-pdf', {
+    async extractPdfPages(
+      pdfBuffer: Buffer,
+      {
+        maxPages = 30,
+        minDigitalChars = 30,
+        scale = 2.0,
+      }: { maxPages?: number; minDigitalChars?: number; scale?: number } = {},
+    ): Promise<DocprocPdfExtraction> {
+      const data = await postJson<Partial<DocprocPdfExtraction>>('/v1/extract-pdf', {
         pdf_base64: pdfBuffer.toString('base64'),
         max_pages: maxPages,
         min_digital_chars: minDigitalChars,
@@ -109,13 +183,16 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
       });
 
       return {
-        numPages: data.numPages,
+        numPages: Number(data.numPages || 0),
         pages: Array.isArray(data.pages) ? data.pages : [],
       };
     },
 
-    async renderPdfToPngBuffers(pdfBuffer, { maxPages = 30, scale = 2.0 } = {}) {
-      const data = await postJson('/v1/render-pdf', {
+    async renderPdfToPngBuffers(
+      pdfBuffer: Buffer,
+      { maxPages = 30, scale = 2.0 }: { maxPages?: number; scale?: number } = {},
+    ): Promise<Buffer[]> {
+      const data = await postJson<{ pagesBase64?: string[] }>('/v1/render-pdf', {
         pdf_base64: pdfBuffer.toString('base64'),
         max_pages: maxPages,
         scale,
@@ -125,7 +202,7 @@ export function createDocprocClient(docprocConfig = {}, deps = {}) {
       return pagesBase64.map((b64) => Buffer.from(b64, 'base64'));
     },
 
-    getStatus() {
+    getStatus(): DocprocStatus {
       return {
         enabled: true,
         host: parsedUrl.host,

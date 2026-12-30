@@ -1,36 +1,87 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Readable, pipeline } from 'node:stream';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import Fastify from 'fastify';
-import { createDocprocClient } from './attachments/docprocClient.js';
-import { AttachmentError } from './attachments/inspect.js';
-import { createOcrEngine } from './attachments/ocr.js';
-import { createAttachmentProcessor } from './attachments/processor.js';
-import { loadConfig } from './config.js';
-import { createNerDetector } from './detectors/ner.js';
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from 'fastify';
+import { createDocprocClient, type DocprocClient } from './attachments/docprocClient.ts';
+import { AttachmentError } from './attachments/inspect.ts';
+import { createOcrEngine, type OcrEngine } from './attachments/ocr.ts';
+import { createAttachmentProcessor, type AttachmentProcessor } from './attachments/processor.ts';
+import {
+  loadConfig,
+  type AppConfig,
+  type AttachmentsConfig,
+  type DocprocConfig,
+  type ImageRedactionMode,
+  type NerConfig,
+  type OcrConfig,
+  type PdfRedactionMode,
+} from './config.ts';
+import { createNerDetector, type NerDetector } from './detectors/ner.ts';
 import {
   anonymizeChatRequest,
   createEmptyMapping,
   findBinaryAttachments,
   reidentifyChatResponse,
-} from './engine/anonymizer.js';
-import { createStore } from './store/redis.js';
-import { createSSEReidentifyStream } from './stream/reidentify.js';
+  type AnonymizeStats,
+  type AttachmentOverrides,
+  type ChatCompletionRequest,
+  type ChatCompletionResponse,
+  type ChatMessage,
+} from './engine/anonymizer.ts';
+import { createStore, type SessionStore } from './store/redis.ts';
+import { createSSEReidentifyStream } from './stream/reidentify.ts';
+
+export type ServerConfig = Omit<
+  AppConfig,
+  'blockBinaryAttachments' | 'maxBodyBytes' | 'attachments' | 'docproc' | 'ocr' | 'ner'
+> & {
+  blockBinaryAttachments?: boolean;
+  maxBodyBytes?: number;
+  attachments?: Partial<AttachmentsConfig>;
+  docproc?: Partial<DocprocConfig>;
+  ocr?: Partial<OcrConfig>;
+  ner?: Partial<NerConfig>;
+};
+
+export interface ServerDeps {
+  logger?: FastifyServerOptions['logger'];
+  store?: SessionStore;
+  nerDetector?: Pick<NerDetector, 'enabled' | 'detect' | 'getStatus' | 'close'> & {
+    warmup?: () => Promise<void>;
+  };
+  ocrEngine?: OcrEngine;
+  docprocClient?: DocprocClient;
+  attachmentProcessor?: AttachmentProcessor;
+  fetchImpl?: typeof globalThis.fetch;
+}
 
 const SESSION_ID_SAFE_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
-const ALLOWED_IMAGE_MODE_OVERRIDES = new Set(['visual_redact', 'extract_text', 'block']);
-const ALLOWED_PDF_MODE_OVERRIDES = new Set(['extract_text', 'visual_images', 'block']);
+const ALLOWED_IMAGE_MODE_OVERRIDES = new Set<string>(['visual_redact', 'extract_text', 'block']);
+const ALLOWED_PDF_MODE_OVERRIDES = new Set<string>(['extract_text', 'visual_images', 'block']);
 
-function readHeaderValue(raw) {
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function readHeaderValue(raw: string | string[] | undefined): string | null {
   const value = Array.isArray(raw) ? raw[0] : raw;
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().toLowerCase();
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function resolveAttachmentOverrides(request, attachmentsConfig) {
+function resolveAttachmentOverrides(
+  request: FastifyRequest,
+  attachmentsConfig: Partial<AttachmentsConfig>,
+): AttachmentOverrides | null {
   const imageMode = readHeaderValue(request.headers['x-loky-image-mode']);
   const pdfMode = readHeaderValue(request.headers['x-loky-pdf-mode']);
 
@@ -38,7 +89,7 @@ function resolveAttachmentOverrides(request, attachmentsConfig) {
     return null;
   }
 
-  const overrides = {};
+  const overrides: AttachmentOverrides = {};
 
   if (imageMode) {
     if (!ALLOWED_IMAGE_MODE_OVERRIDES.has(imageMode)) {
@@ -55,7 +106,7 @@ function resolveAttachmentOverrides(request, attachmentsConfig) {
         'X-Loky-Image-Mode cannot override server policy ATTACHMENT_IMAGE_MODE=block',
       );
     }
-    overrides.imageMode = imageMode;
+    overrides.imageMode = imageMode as ImageRedactionMode;
   }
 
   if (pdfMode) {
@@ -73,13 +124,13 @@ function resolveAttachmentOverrides(request, attachmentsConfig) {
         'X-Loky-Pdf-Mode cannot override server policy ATTACHMENT_PDF_MODE=block',
       );
     }
-    overrides.pdfMode = pdfMode;
+    overrides.pdfMode = pdfMode as PdfRedactionMode;
   }
 
   return overrides;
 }
 
-function verifyBearerToken(authHeader, expectedToken) {
+function verifyBearerToken(authHeader: string | string[] | undefined, expectedToken: string): boolean {
   if (typeof authHeader !== 'string') return false;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   if (!match) return false;
@@ -91,7 +142,7 @@ function verifyBearerToken(authHeader, expectedToken) {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
-function sendUnauthorized(reply) {
+function sendUnauthorized(reply: FastifyReply): FastifyReply {
   return reply.code(401).send({
     error: {
       message: 'Invalid or missing proxy authorization token',
@@ -100,7 +151,7 @@ function sendUnauthorized(reply) {
   });
 }
 
-function extractSeedText(messages) {
+function extractSeedText(messages: ChatMessage[] | undefined): string | null {
   if (!Array.isArray(messages) || messages.length === 0) return null;
 
   const target = messages.find((m) => m?.role === 'user') || messages[0];
@@ -110,7 +161,7 @@ function extractSeedText(messages) {
     return target.content;
   }
   if (Array.isArray(target.content)) {
-    const pieces = [];
+    const pieces: string[] = [];
     for (const part of target.content) {
       if (part?.type === 'text' && typeof part.text === 'string') {
         pieces.push(part.text);
@@ -129,7 +180,7 @@ function extractSeedText(messages) {
   return JSON.stringify(target);
 }
 
-function sanitizeIdentifier(raw, hashPrefix) {
+function sanitizeIdentifier(raw: string | string[] | undefined, hashPrefix: string): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
@@ -140,7 +191,7 @@ function sanitizeIdentifier(raw, hashPrefix) {
   return `${hashPrefix}-${digest}`;
 }
 
-function resolveTenantId(request) {
+function resolveTenantId(request: FastifyRequest): string {
   const candidates = [
     request.headers['x-tenant-id'],
     request.headers['x-openwebui-user-id'],
@@ -155,7 +206,11 @@ function resolveTenantId(request) {
   return 'default';
 }
 
-function resolveSessionId(request, tenantId) {
+function resolveSessionId(
+  request: FastifyRequest,
+  tenantId: string,
+  body: ChatCompletionRequest,
+): string {
   const candidates = [
     request.headers['x-session-id'],
     request.headers['x-openwebui-chat-id'],
@@ -166,12 +221,12 @@ function resolveSessionId(request, tenantId) {
     if (sanitized) return sanitized;
   }
 
-  const seedText = extractSeedText(request.body?.messages);
+  const seedText = extractSeedText(body.messages);
   if (!seedText) {
     return crypto.randomUUID();
   }
 
-  const model = typeof request.body?.model === 'string' ? request.body.model : '';
+  const model = typeof body.model === 'string' ? body.model : '';
   const digest = crypto
     .createHash('sha256')
     .update(`${tenantId}\n${model}\n${seedText}`)
@@ -180,7 +235,7 @@ function resolveSessionId(request, tenantId) {
   return `auto-${digest}`;
 }
 
-export function buildServer(config, deps = {}) {
+export function buildServer(config: ServerConfig, deps: ServerDeps = {}): FastifyInstance {
   const maxBodyBytes = config.maxBodyBytes ?? 25 * 1024 * 1024;
   const app = Fastify({
     bodyLimit: maxBodyBytes,
@@ -189,7 +244,7 @@ export function buildServer(config, deps = {}) {
     },
   });
 
-  app.setErrorHandler((err, request, reply) => {
+  app.setErrorHandler((err: Error & { code?: string; statusCode?: number }, request, reply) => {
     if (err?.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
       return reply.code(413).send({
         error: {
@@ -200,7 +255,9 @@ export function buildServer(config, deps = {}) {
       });
     }
     request.log.error({ err: err.message, code: err.code }, 'Unhandled Fastify error');
-    const statusCode = Number.isInteger(err?.statusCode) && err.statusCode >= 400 ? err.statusCode : 500;
+    const statusCode = Number.isInteger(err?.statusCode) && (err.statusCode as number) >= 400
+      ? (err.statusCode as number)
+      : 500;
     return reply.code(statusCode).send({
       error: {
         message: statusCode >= 500 ? 'Internal server error' : err.message,
@@ -209,8 +266,8 @@ export function buildServer(config, deps = {}) {
     });
   });
 
-  const nerConfig = config.ner ?? { enabled: false };
-  const attachmentsConfig = config.attachments ?? {
+  const nerConfig: Partial<NerConfig> = config.ner ?? { enabled: false };
+  const attachmentsConfig: Partial<AttachmentsConfig> = config.attachments ?? {
     mode: config.blockBinaryAttachments === false ? 'passthrough' : 'block',
   };
   const blockBinaryAttachments = attachmentsConfig.mode === 'block';
@@ -234,7 +291,7 @@ export function buildServer(config, deps = {}) {
   });
 
   const ownsOcr = !deps.ocrEngine;
-  const ocrConfig = config.ocr ?? {
+  const ocrConfig: Partial<OcrConfig> = config.ocr ?? {
     enabled: attachmentsConfig.mode === 'anonymize' && !docprocClient.enabled,
     warmup: false,
   };
@@ -250,10 +307,10 @@ export function buildServer(config, deps = {}) {
   });
 
   if (ownsNer && nerDetector.enabled && nerConfig.warmup !== false) {
-    nerDetector.warmup();
+    void nerDetector.warmup?.();
   }
   if (ownsOcr && ocrEngine.enabled && ocrConfig.warmup === true) {
-    ocrEngine.warmup();
+    void ocrEngine.warmup?.();
   }
 
   app.addHook('onClose', async () => {
@@ -282,7 +339,7 @@ export function buildServer(config, deps = {}) {
       return sendUnauthorized(reply);
     }
 
-    let upstreamRes;
+    let upstreamRes: Response;
     try {
       upstreamRes = await fetchImpl(`${config.upstreamApiUrl}/models`, {
         method: 'GET',
@@ -291,7 +348,7 @@ export function buildServer(config, deps = {}) {
         },
       });
     } catch (err) {
-      request.log.error({ err: err.message }, 'Upstream /models request failed');
+      request.log.error({ err: getErrorMessage(err) }, 'Upstream /models request failed');
       return reply.code(502).send({
         error: {
           message: 'Upstream provider unreachable',
@@ -310,8 +367,12 @@ export function buildServer(config, deps = {}) {
       return sendUnauthorized(reply);
     }
 
-    const body = request.body;
-    if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) {
+    const rawBody = request.body;
+    if (
+      !rawBody
+      || typeof rawBody !== 'object'
+      || !Array.isArray((rawBody as Partial<ChatCompletionRequest>).messages)
+    ) {
       return reply.code(400).send({
         error: {
           message: 'Request body must be a JSON object with a "messages" array',
@@ -319,6 +380,8 @@ export function buildServer(config, deps = {}) {
         },
       });
     }
+
+    const body = rawBody as ChatCompletionRequest;
 
     if (blockBinaryAttachments) {
       const blockedTypes = findBinaryAttachments(body);
@@ -335,11 +398,11 @@ export function buildServer(config, deps = {}) {
     }
 
     const tenantId = resolveTenantId(request);
-    const sessionId = resolveSessionId(request, tenantId);
+    const sessionId = resolveSessionId(request, tenantId, body);
     const mapping = (await store.getMapping(sessionId, tenantId)) || createEmptyMapping();
     const activeAttachmentProcessor = attachmentsConfig.mode === 'anonymize' ? attachmentProcessor : null;
 
-    let attachmentOverrides = null;
+    let attachmentOverrides: AttachmentOverrides | null = null;
     if (activeAttachmentProcessor) {
       try {
         attachmentOverrides = resolveAttachmentOverrides(request, attachmentsConfig);
@@ -361,8 +424,8 @@ export function buildServer(config, deps = {}) {
       }
     }
 
-    let redactedBody;
-    let stats;
+    let redactedBody: ChatCompletionRequest;
+    let stats: AnonymizeStats;
     try {
       ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, {
         nerDetector,
@@ -387,7 +450,7 @@ export function buildServer(config, deps = {}) {
       }
       if (nerConfig.failOpen) {
         request.log.warn(
-          { tenantId, sessionId, err: err.message },
+          { tenantId, sessionId, err: getErrorMessage(err) },
           'NER detector failed; falling back to Layer 1 regex due to NER_FAIL_OPEN=true',
         );
         try {
@@ -415,7 +478,7 @@ export function buildServer(config, deps = {}) {
           throw fallbackErr;
         }
       } else {
-        request.log.error({ tenantId, sessionId, err: err.message }, 'NER privacy engine failed');
+        request.log.error({ tenantId, sessionId, err: getErrorMessage(err) }, 'NER privacy engine failed');
         return reply.code(503).send({
           error: {
             message: 'NER privacy model unavailable',
@@ -449,14 +512,14 @@ export function buildServer(config, deps = {}) {
     }
 
     const abortController = new AbortController();
-    const onClose = () => {
+    const onClose = (): void => {
       if (!reply.raw.writableEnded) {
         abortController.abort();
       }
     };
     reply.raw.on('close', onClose);
 
-    let upstreamRes;
+    let upstreamRes: Response;
     try {
       upstreamRes = await fetchImpl(`${config.upstreamApiUrl}/chat/completions`, {
         method: 'POST',
@@ -472,7 +535,7 @@ export function buildServer(config, deps = {}) {
       if (abortController.signal.aborted) {
         return reply;
       }
-      request.log.error({ err: err.message }, 'Upstream /chat/completions request failed');
+      request.log.error({ err: getErrorMessage(err) }, 'Upstream /chat/completions request failed');
       return reply.code(502).send({
         error: {
           message: 'Upstream provider unreachable',
@@ -500,7 +563,7 @@ export function buildServer(config, deps = {}) {
       && upstreamRes.body
     ) {
       const reidStream = createSSEReidentifyStream(mapping.reverse);
-      const sourceStream = Readable.fromWeb(upstreamRes.body);
+      const sourceStream = Readable.fromWeb(upstreamRes.body as unknown as NodeReadableStream);
 
       pipeline(sourceStream, reidStream, (err) => {
         reply.raw.off('close', onClose);
@@ -520,12 +583,12 @@ export function buildServer(config, deps = {}) {
         .send(reidStream);
     }
 
-    let responseJson;
+    let responseJson: ChatCompletionResponse;
     try {
-      responseJson = await upstreamRes.json();
+      responseJson = (await upstreamRes.json()) as ChatCompletionResponse;
     } catch (err) {
       reply.raw.off('close', onClose);
-      request.log.error({ err: err.message }, 'Invalid JSON response from upstream');
+      request.log.error({ err: getErrorMessage(err) }, 'Invalid JSON response from upstream');
       return reply.code(502).send({
         error: {
           message: 'Invalid JSON response from upstream provider',
@@ -547,31 +610,35 @@ export function buildServer(config, deps = {}) {
   return app;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
   dotenv.config();
   const config = loadConfig();
   const app = buildServer(config);
 
-  const shutdown = async (signal) => {
+  const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, 'Shutting down LokyProxy');
     try {
       await app.close();
       process.exit(0);
     } catch (err) {
-      app.log.error({ err: err.message }, 'Error during shutdown');
+      app.log.error({ err: getErrorMessage(err) }, 'Error during shutdown');
       process.exit(1);
     }
   };
 
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
 
   try {
     await app.listen({ host: config.host, port: config.port });
   } catch (err) {
-    app.log.error({ err: err.message }, 'Failed to start LokyProxy');
+    app.log.error({ err: getErrorMessage(err) }, 'Failed to start LokyProxy');
     process.exit(1);
   }
 }

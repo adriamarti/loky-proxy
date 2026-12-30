@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import sharp from 'sharp';
-import { AttachmentError } from '../../src/attachments/inspect.js';
+import { AttachmentError } from '../../src/attachments/inspect.ts';
 import {
   buildIndexedOcrText,
   buildRedactionSvg,
   mapSpansToRedactionBoxes,
   redactImageBuffer,
-} from '../../src/attachments/visualRedact.js';
-import { createEmptyMapping } from '../../src/engine/anonymizer.js';
+} from '../../src/attachments/visualRedact.ts';
+import { createEmptyMapping } from '../../src/engine/anonymizer.ts';
 
 describe('visual image redaction', () => {
   it('merges same-line multi-word spans into one box and splits multi-line spans', () => {
@@ -93,7 +93,7 @@ describe('visual image redaction', () => {
 
     // Inspect raw pixels: top-left inside redaction box must be darkened, bottom-right untouched stays white
     const { data, info } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
-    const pixelAt = (x, y) => {
+    const pixelAt = (x: number, y: number): [number, number, number] => {
       const idx = (y * info.width + x) * info.channels;
       return [data[idx], data[idx + 1], data[idx + 2]];
     };
@@ -119,7 +119,7 @@ describe('visual image redaction', () => {
 
     await assert.rejects(
       () => redactImageBuffer(img, createEmptyMapping(), { ocrEngine: mockOcr }),
-      (err) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'attachment_redaction_incomplete',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'attachment_redaction_incomplete',
     );
   });
 
@@ -168,7 +168,7 @@ describe('visual image redaction', () => {
     assert.equal(postMeta.exif, undefined);
 
     const { data, info } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
-    const pixelAt = (x, y) => {
+    const pixelAt = (x: number, y: number): [number, number, number] => {
       const idx = (y * info.width + x) * info.channels;
       return [data[idx], data[idx + 1], data[idx + 2]];
     };

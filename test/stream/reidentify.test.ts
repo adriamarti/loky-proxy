@@ -1,28 +1,33 @@
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import { Readable, type Transform } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
   createPlaceholderReplacer,
   createSSEReidentifyStream,
-} from '../../src/stream/reidentify.js';
+} from '../../src/stream/reidentify.ts';
 
-async function collectSSEContent(stream, rawChunks) {
+async function collectSSEContent(
+  stream: Transform,
+  rawChunks: Array<string | Buffer>,
+): Promise<{ fullText: string; content: string }> {
   const input = Readable.from(rawChunks);
-  const outputChunks = [];
+  const outputChunks: string[] = [];
 
   for await (const chunk of input.pipe(stream)) {
-    outputChunks.push(chunk.toString('utf8'));
+    outputChunks.push((chunk as Buffer | string).toString('utf8'));
   }
 
   const fullText = outputChunks.join('');
   const lines = fullText.split('\n');
-  const contents = [];
+  const contents: string[] = [];
 
   for (const line of lines) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
     if (data === '[DONE]') continue;
-    const parsed = JSON.parse(data);
+    const parsed = JSON.parse(data) as {
+      choices?: Array<{ delta?: { content?: string } }>;
+    };
     const delta = parsed.choices?.[0]?.delta;
     if (typeof delta?.content === 'string') {
       contents.push(delta.content);
@@ -32,7 +37,7 @@ async function collectSSEContent(stream, rawChunks) {
   return { fullText, content: contents.join('') };
 }
 
-function sseDelta(content, finishReason = null) {
+function sseDelta(content: string, finishReason: string | null = null): string {
   return `data: ${JSON.stringify({
     id: 'chatcmpl-test',
     object: 'chat.completion.chunk',
@@ -76,7 +81,7 @@ describe('SSE re-identification stream', () => {
 
     const buf = Buffer.from(fullSSE, 'utf8');
     // Slice into tiny 7-byte chunks to split both JSON frames and UTF-8 bytes
-    const tinyChunks = [];
+    const tinyChunks: Buffer[] = [];
     for (let i = 0; i < buf.length; i += 7) {
       tinyChunks.push(buf.subarray(i, i + 7));
     }
@@ -132,13 +137,20 @@ describe('SSE re-identification stream', () => {
     })}\n\n`;
 
     const input = Readable.from([chunk, 'data: [DONE]\n\n']);
-    const chunks = [];
+    const chunks: string[] = [];
     for await (const c of input.pipe(createSSEReidentifyStream(reverse))) {
-      chunks.push(c.toString('utf8'));
+      chunks.push((c as Buffer | string).toString('utf8'));
     }
 
     const dataLine = chunks.join('').split('\n').find((l) => l.startsWith('data: {'));
-    const parsed = JSON.parse(dataLine.slice(5).trim());
+    assert.ok(dataLine);
+    const parsed = JSON.parse(dataLine.slice(5).trim()) as {
+      choices: Array<{
+        delta: {
+          tool_calls: Array<{ index: number; function: { arguments: string } }>;
+        };
+      }>;
+    };
     const toolCall = parsed.choices[0].delta.tool_calls[0];
     assert.equal(toolCall.index, 0);
     assert.equal(toolCall.function.arguments, '{"dni":"12345678Z"}');

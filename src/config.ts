@@ -1,15 +1,136 @@
 import path from 'node:path';
 
+export type NerDtype = 'q8' | 'fp32' | 'fp16' | 'q4' | 'auto';
+export type NerEntityType = 'PERSON' | 'ORG' | 'LOC' | 'ADDRESS';
+export type AttachmentsMode = 'anonymize' | 'block' | 'passthrough';
+export type ImageRedactionMode = 'visual_redact' | 'extract_text' | 'block';
+export type PdfRedactionMode = 'extract_text' | 'visual_images' | 'block';
+
+export interface NerConfig {
+  enabled: boolean;
+  model: string;
+  dtype: NerDtype;
+  minScore: number;
+  entities: NerEntityType[];
+  cacheDir: string;
+  allowlist: string[];
+  warmup: boolean;
+  failOpen: boolean;
+}
+
+export interface AttachmentsConfig {
+  mode: AttachmentsMode;
+  imageMode: ImageRedactionMode;
+  pdfMode: PdfRedactionMode;
+  maxFileSizeBytes: number;
+  maxPages: number;
+  maxAttachmentsPerRequest: number;
+  allowRemoteUrls: boolean;
+  appendPlaceholderNote: boolean;
+  failOpen: boolean;
+  maxImageDimension: number;
+  cacheMaxBytes: number;
+}
+
+export interface DocprocConfig {
+  url: string | null;
+  authToken: string | null;
+  timeoutMs: number;
+  detectFaces: boolean;
+  detectQr: boolean;
+  detectSignatures: boolean;
+}
+
+export interface OcrConfig {
+  enabled: boolean;
+  languages: string[];
+  cacheDir: string;
+  warmup: boolean;
+}
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  nodeEnv: string;
+  proxyAuthToken: string;
+  upstreamApiUrl: string;
+  upstreamApiKey: string;
+  redisUrl: string | null;
+  sessionTtlSeconds: number;
+  debugLogRedacted: boolean;
+  maxBodyBytes: number;
+  blockBinaryAttachments: boolean;
+  attachments: AttachmentsConfig;
+  docproc: DocprocConfig;
+  ocr: OcrConfig;
+  ner: NerConfig;
+}
+
 const TRUTHY_VALUES = new Set(['true', '1', 'yes']);
 const FALSY_VALUES = new Set(['false', '0', 'no']);
-const ALLOWED_NER_DTYPES = new Set(['q8', 'fp32', 'fp16', 'q4', 'auto']);
-const ALLOWED_NER_ENTITIES = new Set(['PERSON', 'ORG', 'LOC', 'ADDRESS']);
-const ALLOWED_ATTACHMENT_MODES = new Set(['anonymize', 'block', 'passthrough']);
-const ALLOWED_IMAGE_MODES = new Set(['visual_redact', 'extract_text', 'block']);
-const ALLOWED_PDF_MODES = new Set(['extract_text', 'visual_images', 'block']);
+const ALLOWED_NER_DTYPES = new Set<string>(['q8', 'fp32', 'fp16', 'q4', 'auto']);
+const ALLOWED_NER_ENTITIES = new Set<string>(['PERSON', 'ORG', 'LOC', 'ADDRESS']);
+const ALLOWED_ATTACHMENT_MODES = new Set<string>(['anonymize', 'block', 'passthrough']);
+const ALLOWED_IMAGE_MODES = new Set<string>(['visual_redact', 'extract_text', 'block']);
+const ALLOWED_PDF_MODES = new Set<string>(['extract_text', 'visual_images', 'block']);
 const OCR_LANG_REGEX = /^[a-z]{3}(?:_[a-z]+)?$/;
 
-function parseEnum(raw, name, allowedSet, fallback) {
+function parsePositiveInt(
+  raw: string | undefined,
+  name: string,
+  fallback: number,
+  { max }: { max?: number } = {},
+): number {
+  const valueStr = raw === undefined || raw === null || String(raw).trim() === ''
+    ? String(fallback)
+    : String(raw).trim();
+
+  if (!/^\d+$/.test(valueStr)) {
+    throw new Error(`Invalid ${name}: expected a positive integer, got "${raw}"`);
+  }
+
+  const parsed = Number.parseInt(valueStr, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || (max !== undefined && parsed > max)) {
+    const range = max !== undefined ? `between 1 and ${max}` : 'greater than 0';
+    throw new Error(`Invalid ${name}: expected an integer ${range}, got "${raw}"`);
+  }
+
+  return parsed;
+}
+
+function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (TRUTHY_VALUES.has(normalized)) return true;
+  if (FALSY_VALUES.has(normalized)) return false;
+  return fallback;
+}
+
+function parseFloatRange(
+  raw: string | undefined,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const parsed = Number.parseFloat(String(raw).trim());
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid ${name}: expected a number between ${min} and ${max}, got "${raw}"`);
+  }
+  return parsed;
+}
+
+function parseEnum<T extends string>(
+  raw: string | undefined,
+  name: string,
+  allowedSet: Set<string>,
+  fallback: T,
+): T {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return fallback;
   }
@@ -19,10 +140,10 @@ function parseEnum(raw, name, allowedSet, fallback) {
       `Invalid ${name} "${raw}": allowed values are ${Array.from(allowedSet).join(', ')}`,
     );
   }
-  return normalized;
+  return normalized as T;
 }
 
-function parseOcrLanguages(raw) {
+function parseOcrLanguages(raw: string | undefined): string[] {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return ['spa', 'eng'];
   }
@@ -46,46 +167,7 @@ function parseOcrLanguages(raw) {
   return Array.from(new Set(items));
 }
 
-function parsePositiveInt(raw, name, fallback, { max } = {}) {
-  const valueStr = raw === undefined || raw === null || String(raw).trim() === ''
-    ? String(fallback)
-    : String(raw).trim();
-
-  if (!/^\d+$/.test(valueStr)) {
-    throw new Error(`Invalid ${name}: expected a positive integer, got "${raw}"`);
-  }
-
-  const parsed = Number.parseInt(valueStr, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || (max !== undefined && parsed > max)) {
-    const range = max !== undefined ? `between 1 and ${max}` : 'greater than 0';
-    throw new Error(`Invalid ${name}: expected an integer ${range}, got "${raw}"`);
-  }
-
-  return parsed;
-}
-
-function parseBoolean(raw, fallback) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return fallback;
-  }
-  const normalized = String(raw).trim().toLowerCase();
-  if (TRUTHY_VALUES.has(normalized)) return true;
-  if (FALSY_VALUES.has(normalized)) return false;
-  return fallback;
-}
-
-function parseFloatRange(raw, name, fallback, min, max) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return fallback;
-  }
-  const parsed = Number.parseFloat(String(raw).trim());
-  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
-    throw new Error(`Invalid ${name}: expected a number between ${min} and ${max}, got "${raw}"`);
-  }
-  return parsed;
-}
-
-function parseNerEntities(raw) {
+function parseNerEntities(raw: string | undefined): NerEntityType[] {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return ['PERSON', 'ORG', 'LOC'];
   }
@@ -106,10 +188,10 @@ function parseNerEntities(raw) {
     }
   }
 
-  return Array.from(new Set(items));
+  return Array.from(new Set(items)) as NerEntityType[];
 }
 
-function parseAllowlist(raw) {
+function parseAllowlist(raw: string | undefined): string[] {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return [];
   }
@@ -119,7 +201,7 @@ function parseAllowlist(raw) {
     .filter(Boolean);
 }
 
-export function loadConfig(env = process.env) {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const port = parsePositiveInt(env.PORT, 'PORT', 3000, { max: 65535 });
   const host = String(env.HOST || '').trim() || '0.0.0.0';
   const nodeEnv = String(env.NODE_ENV || '').trim() || 'development';
@@ -137,7 +219,8 @@ export function loadConfig(env = process.env) {
       throw new Error('Protocol must be http: or https:');
     }
   } catch (err) {
-    throw new Error(`Invalid UPSTREAM_API_URL "${rawUpstreamUrl}": ${err.message}`);
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid UPSTREAM_API_URL "${rawUpstreamUrl}": ${message}`);
   }
 
   const upstreamApiKey = String(env.UPSTREAM_API_KEY || '').trim();
@@ -157,17 +240,32 @@ export function loadConfig(env = process.env) {
     && env.BLOCK_BINARY_ATTACHMENTS !== null
     && String(env.BLOCK_BINARY_ATTACHMENTS).trim() !== '';
 
-  let attachmentsMode = 'anonymize';
+  let attachmentsMode: AttachmentsMode = 'anonymize';
   if (hasExplicitAttachmentsMode) {
-    attachmentsMode = parseEnum(env.ATTACHMENTS_MODE, 'ATTACHMENTS_MODE', ALLOWED_ATTACHMENT_MODES, 'anonymize');
+    attachmentsMode = parseEnum<AttachmentsMode>(
+      env.ATTACHMENTS_MODE,
+      'ATTACHMENTS_MODE',
+      ALLOWED_ATTACHMENT_MODES,
+      'anonymize',
+    );
   } else if (hasExplicitBlockBinary) {
     attachmentsMode = parseBoolean(env.BLOCK_BINARY_ATTACHMENTS, true) ? 'block' : 'passthrough';
   }
 
-  const attachments = {
+  const attachments: AttachmentsConfig = {
     mode: attachmentsMode,
-    imageMode: parseEnum(env.ATTACHMENT_IMAGE_MODE, 'ATTACHMENT_IMAGE_MODE', ALLOWED_IMAGE_MODES, 'visual_redact'),
-    pdfMode: parseEnum(env.ATTACHMENT_PDF_MODE, 'ATTACHMENT_PDF_MODE', ALLOWED_PDF_MODES, 'extract_text'),
+    imageMode: parseEnum<ImageRedactionMode>(
+      env.ATTACHMENT_IMAGE_MODE,
+      'ATTACHMENT_IMAGE_MODE',
+      ALLOWED_IMAGE_MODES,
+      'visual_redact',
+    ),
+    pdfMode: parseEnum<PdfRedactionMode>(
+      env.ATTACHMENT_PDF_MODE,
+      'ATTACHMENT_PDF_MODE',
+      ALLOWED_PDF_MODES,
+      'extract_text',
+    ),
     maxFileSizeBytes: parsePositiveInt(env.ATTACHMENT_MAX_MB, 'ATTACHMENT_MAX_MB', 10, { max: 50 }) * 1024 * 1024,
     maxPages: parsePositiveInt(env.ATTACHMENT_MAX_PAGES, 'ATTACHMENT_MAX_PAGES', 30, { max: 200 }),
     maxAttachmentsPerRequest: parsePositiveInt(env.ATTACHMENT_MAX_COUNT, 'ATTACHMENT_MAX_COUNT', 10, { max: 50 }),
@@ -189,11 +287,12 @@ export function loadConfig(env = process.env) {
         throw new Error('Protocol must be http: or https:');
       }
     } catch (err) {
-      throw new Error(`Invalid DOCPROC_URL "${rawDocprocUrl}": ${err.message}`);
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid DOCPROC_URL "${rawDocprocUrl}": ${message}`);
     }
   }
 
-  const docproc = {
+  const docproc: DocprocConfig = {
     url: docprocUrl,
     authToken: String(env.DOCPROC_AUTH_TOKEN || '').trim() || null,
     timeoutMs: parsePositiveInt(env.DOCPROC_TIMEOUT_MS, 'DOCPROC_TIMEOUT_MS', 60000, { max: 300000 }),
@@ -205,7 +304,7 @@ export function loadConfig(env = process.env) {
   const hasExplicitOcrEnabled = env.OCR_ENABLED !== undefined
     && env.OCR_ENABLED !== null
     && String(env.OCR_ENABLED).trim() !== '';
-  const ocr = {
+  const ocr: OcrConfig = {
     enabled: hasExplicitOcrEnabled ? parseBoolean(env.OCR_ENABLED, true) : !docproc.url,
     languages: parseOcrLanguages(env.OCR_LANGUAGES),
     cacheDir: path.resolve(String(env.OCR_CACHE_DIR || '').trim() || '.cache/ocr'),
@@ -219,10 +318,10 @@ export function loadConfig(env = process.env) {
     );
   }
 
-  const ner = {
+  const ner: NerConfig = {
     enabled: parseBoolean(env.NER_ENABLED, true),
     model: String(env.NER_MODEL || '').trim() || 'Xenova/bert-base-multilingual-cased-ner-hrl',
-    dtype: nerDtype,
+    dtype: nerDtype as NerDtype,
     minScore: parseFloatRange(env.NER_MIN_SCORE, 'NER_MIN_SCORE', 0.7, 0, 1),
     entities: parseNerEntities(env.NER_ENTITIES),
     cacheDir: path.resolve(String(env.NER_CACHE_DIR || '').trim() || '.cache/models'),

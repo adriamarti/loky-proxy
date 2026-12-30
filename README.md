@@ -1,6 +1,6 @@
 # LokyProxy
 
-A lightweight **single-process Node.js (ESM)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data in **text, images (visual redaction with labeled black boxes + EXIF stripping), PDFs (digital + scanned/hybrid OCR), DOCX, XLSX, and CSV/TXT** **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
+A lightweight **Node.js (ESM + TypeScript)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data in **text, images (visual redaction with labeled black boxes + EXIF stripping), PDFs (digital + scanned/hybrid OCR), DOCX, XLSX, and CSV/TXT** **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
 
 **Flexible runtime (local Node-only or API + Python sidecar):**
 - **Local dev (`yarn dev`):** runs 100% inside a single Node.js process (`tesseract.js` + `pdfjs-dist` + `sharp` + ONNX NER) — no Docker or Python required.
@@ -13,15 +13,15 @@ Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
 ```mermaid
 flowchart LR
-    Client["OpenAI Client\n(OpenWebUI / SDK / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
+    Client["OpenAI Client\n(OpenWebUI / SDK / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.ts"]
     Server --> Att["Attachments & OCR Layer\nsrc/attachments/*\n(Node fallback or Python docproc)"]
-    Att --> L1["Layer 1 (deterministic)\nsrc/detectors/es.js"]
+    Att --> L1["Layer 1 (deterministic)\nsrc/detectors/es.ts"]
     Server --> L1
-    L1 --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.js"]
+    L1 --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.ts"]
     L2 --> Merge["Hybrid Merge\n(Layer 1 takes priority)"]
-    Merge <--> Store["Session Vault + Redacted Cache\nsrc/store/redis.js\n(ioredis or in-memory Map)"]
+    Merge <--> Store["Session Vault + Redacted Cache\nsrc/store/redis.ts\n(ioredis or in-memory Map)"]
     Server -->|Pseudonymized text /\nvisually redacted images| LLM["External LLM\n(OpenAI / Gemini / Mistral)"]
-    LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.js"]
+    LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.ts"]
     ReId -->|Re-identified response| Client
 ```
 
@@ -63,26 +63,28 @@ flowchart LR
 ```text
 loky-proxy/
 ├── src/
-│   ├── server.js              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
-│   ├── config.js              # Environment variable parsing & validation (NER_*, ATTACHMENT_*, OCR_*, DOCPROC_*)
+│   ├── server.ts              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
+│   ├── config.ts              # Environment variable parsing & validation (NER_*, ATTACHMENT_*, OCR_*, DOCPROC_*)
+│   ├── types/
+│   │   └── mammoth.d.ts       # Ambient TypeScript declaration for mammoth
 │   ├── attachments/
-│   │   ├── inspect.js         # Data URI parsing, magic-byte sniffing, SSRF/size guards, filename neutralization
-│   │   ├── docprocClient.js   # HTTP client for the optional stateless Python docproc sidecar
-│   │   ├── ocr.js             # Local fallback Tesseract.js worker (spa+eng) with word bounding boxes
-│   │   ├── visualRedact.js    # EXIF rotation normalization, text + FACE/QR/SIGNATURE SVG boxes, metadata strip
-│   │   ├── processor.js       # Fail-closed attachment dispatcher + redacted-only session cache
+│   │   ├── inspect.ts         # Data URI parsing, magic-byte sniffing, SSRF/size guards, filename neutralization
+│   │   ├── docprocClient.ts   # HTTP client for the optional stateless Python docproc sidecar
+│   │   ├── ocr.ts             # Local fallback Tesseract.js worker (spa+eng) with word bounding boxes
+│   │   ├── visualRedact.ts    # EXIF rotation normalization, text + FACE/QR/SIGNATURE SVG boxes, metadata strip
+│   │   ├── processor.ts       # Fail-closed attachment dispatcher + redacted-only session cache
 │   │   └── extractors/
-│   │       ├── pdf.js         # Local fallback PDF extractor/renderer (pdfjs-dist + @napi-rs/canvas)
-│   │       └── office.js      # DOCX (mammoth), XLSX (exceljs), and strict UTF-8 plain text/CSV/JSON/XML
+│   │       ├── pdf.ts         # Local fallback PDF extractor/renderer (pdfjs-dist + @napi-rs/canvas)
+│   │       └── office.ts      # DOCX (mammoth), XLSX (exceljs), and strict UTF-8 plain text/CSV/JSON/XML
 │   ├── detectors/
-│   │   ├── es.js              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL (+ OCR-tolerant mode)
-│   │   └── ner.js             # Layer 2: Local ONNX NER via @huggingface/transformers
+│   │   ├── es.ts              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL (+ OCR-tolerant mode)
+│   │   └── ner.ts             # Layer 2: Local ONNX NER via @huggingface/transformers
 │   ├── engine/
-│   │   └── anonymizer.js      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
+│   │   └── anonymizer.ts      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
 │   ├── store/
-│   │   └── redis.js           # Session vault (ioredis with TTL or in-memory Map fallback)
+│   │   └── redis.ts           # Session vault (ioredis with TTL or in-memory Map fallback)
 │   └── stream/
-│       └── reidentify.js      # UTF-8-safe SSE transform stream with per-choice prefix buffer
+│       └── reidentify.ts      # UTF-8-safe SSE transform stream with per-choice prefix buffer
 ├── docproc/                   # Optional stateless Python sidecar (RapidOCR + pypdfium2 + faces/QR/signatures)
 │   ├── Dockerfile
 │   ├── requirements.txt
@@ -101,6 +103,7 @@ loky-proxy/
 ├── .dockerignore
 ├── .gitignore
 ├── Dockerfile                 # node:22-slim (glibc) for onnxruntime-node
+├── tsconfig.json              # Strict TypeScript config (noEmit, native Node type stripping)
 └── package.json
 ```
 
@@ -109,7 +112,7 @@ loky-proxy/
 ## Local Quickstart
 
 ### Prerequisites
-- **Node.js** `>=20` (tested on `v22`)
+- **Node.js** `>=22.18` (native TypeScript execution via type stripping)
 - **Yarn**
 - **Redis** *(optional locally: leaving `REDIS_URL` empty enables the in-memory TTL store)*
 
@@ -146,9 +149,10 @@ DEBUG_LOG_REDACTED=true
 
 > Only `PROXY_AUTH_TOKEN` and `UPSTREAM_API_KEY` are required — all attachment and OCR options already ship with ready-to-use defaults (`visual_redact` for images, `extract_text` + OCR fallback for PDFs). Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
 
-### Automated Tests
+### Automated Tests & Typecheck
 
 ```bash
+yarn typecheck
 yarn test
 ```
 

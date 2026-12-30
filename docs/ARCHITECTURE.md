@@ -4,7 +4,7 @@ LokyProxy is an OpenAI-compatible reverse proxy (`/v1/chat/completions`) enginee
 
 ## 1. Two-Layer Hybrid Pipeline
 
-The anonymization engine ([src/engine/anonymizer.js](../src/engine/anonymizer.js)) processes every message (`content` strings, multimodal `{ type: 'text' }` parts, and `tool_calls[].function.arguments`) through two complementary layers:
+The anonymization engine ([src/engine/anonymizer.ts](../src/engine/anonymizer.ts)) processes every message (`content` strings, multimodal `{ type: 'text' }` parts, and `tool_calls[].function.arguments`) through two complementary layers:
 
 ### Why Two Layers
 - **Layer 1 (deterministic):** exact for identifiers governed by strict formats or mathematical check digits, plus high-signal Spanish structural patterns (numbered street addresses, companies with legal suffixes, law firms/clinics).
@@ -24,7 +24,7 @@ Examples of conflicts resolved by this hierarchy:
 
 ---
 
-## 2. Layer 1: Deterministic Spanish Detectors (`src/detectors/es.js`)
+## 2. Layer 1: Deterministic Spanish Detectors (`src/detectors/es.ts`)
 
 | Detector | Algorithm / Rule | Canonical Normalization |
 | :--- | :--- | :--- |
@@ -41,7 +41,7 @@ Examples of conflicts resolved by this hierarchy:
 
 ---
 
-## 3. Layer 2: Local ONNX NER (`src/detectors/ner.js`)
+## 3. Layer 2: Local ONNX NER (`src/detectors/ner.ts`)
 
 Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
@@ -62,16 +62,16 @@ Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
 ## 4. Multi-User Isolation, Session Consistency & TTL Vault
 
-- **Tenant / user ID resolution (`resolveTenantId` in `src/server.js`):**
+- **Tenant / user ID resolution (`resolveTenantId` in `src/server.ts`):**
   - Checks headers in order: `X-Tenant-Id` → `X-OpenWebUI-User-Id` → `X-User-Id` → `'default'`.
   - Sanitizes safe identifiers or hashes arbitrary strings with SHA-256 (`usr-<24 hex>`).
   - Never reads or logs `X-OpenWebUI-User-Name` or `X-OpenWebUI-User-Email`.
-- **Session ID resolution (`resolveSessionId` in `src/server.js`):**
+- **Session ID resolution (`resolveSessionId` in `src/server.ts`):**
   - Checks headers in order: `X-Session-Id` → `X-OpenWebUI-Chat-Id`.
   - Otherwise computes a deterministic SHA-256 digest of `tenantId + model + initial user message` (`auto-<24 hex>`), keeping multi-turn conversations consistent and isolated per user without placing PII in session keys.
 - **Upstream header stripping:** outbound requests sent to the external LLM only include `content-type: application/json` and `authorization: Bearer <UPSTREAM_API_KEY>`, ensuring client/OpenWebUI identity headers are never leaked.
 - **Canonical deduplication:** mappings store `forward["<TYPE>:<canonical>"] -> placeholder` and `reverse[placeholder] -> raw`. Format variants such as `12345678z` and `12.345.678-Z` share `[DNI_1]`.
-- **Store abstraction (`src/store/redis.js`):**
+- **Store abstraction (`src/store/redis.ts`):**
   - Decoupled interface: `getMapping(sessionId, tenantId)`, `saveMapping(sessionId, mapping, ttl, tenantId)`, `deleteMapping(sessionId, tenantId)`, `close()`.
   - Redis key format: `lokyproxy:<tenantId>:session:<sessionId>` with `EX <SESSION_TTL_SECONDS>` (sliding TTL on every write).
   - Responses include `X-Loky-Tenant-Id` and `X-Loky-Session-Id` headers.
@@ -79,7 +79,7 @@ Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
 ---
 
-## 5. SSE Streaming Re-identification (`src/stream/reidentify.js`)
+## 5. SSE Streaming Re-identification (`src/stream/reidentify.ts`)
 
 LLMs tokenize placeholders and frequently split them across separate SSE frames:
 
@@ -102,30 +102,30 @@ To restore values without corrupting frames or adding latency:
 
 By default (`ATTACHMENTS_MODE=anonymize`), LokyProxy inspects inline base64 attachments entirely in RAM before anything leaves the host:
 
-1. **Inspection & Guardrails (`inspect.js`):**
+1. **Inspection & Guardrails (`inspect.ts`):**
    - Rejects remote `http(s)://`, `file://`, and `ftp://` URLs (`400 remote_attachment_blocked`) to prevent SSRF and unredacted bypasses.
    - Sniffs real format via **magic bytes** (`%PDF-`, PNG, JPEG, WebP, GIF, TIFF, BMP, OpenXML ZIP entries `word/document.xml` / `xl/workbook.xml`, and strict UTF-8 text).
    - Enforces `ATTACHMENT_MAX_MB`, `ATTACHMENT_MAX_PAGES`, `ATTACHMENT_MAX_COUNT`, and `MAX_BODY_MB`.
    - Neutralizes original client filenames (`documento_1.pdf`, `imagen_1.png`, etc.) so filenames containing PII are never forwarded.
    - Rejects unsupported formats (`input_audio`, unknown binaries, legacy `attachments` arrays, encrypted PDFs) fail-closed.
-2. **Images — Visual Redaction (`visualRedact.js` + `ocr.js`):**
+2. **Images — Visual Redaction (`visualRedact.ts` + `ocr.ts`):**
    - Applies `.rotate()` via `sharp` to materialize EXIF orientation into pixel coordinates **before** OCR and compositing.
    - Runs a lazy, serialized `tesseract.js` worker (`{ blocks: true }`) to collect word-level bounding boxes and builds a character-offset-indexed transcript.
    - Runs the hybrid anonymizer with `ocrMode: true` (enabling OCR digit-confusion normalization and contextual Spanish ID fallbacks).
    - Maps matched spans to per-line union bounding boxes with safety padding and composites opaque `#000000` rectangles labeled with white placeholders (`[DNI_1]`, `[PERSON_1]`, etc.) via SVG.
    - Re-encodes without `.withMetadata()` so EXIF/GPS/XMP/ICC tags are always stripped, even when zero text PII is found.
    - Optionally appends a concise companion note listing the placeholders so the vision LLM references them verbatim for seamless re-identification.
-3. **PDFs (`extractors/pdf.js`) & Office Files (`extractors/office.js`):**
-   - `extract_text` *(default)*: extracts digital text per page via `pdfjs-dist` (`useSystemFonts: true`, `isEvalSupported: false`). Pages with low text (`< 30` chars) or embedded images are rendered via `@napi-rs/canvas` and passed through local OCR, merging any OCR lines missing from the digital layer.
+3. **PDFs (`extractors/pdf.ts`) & Office Files (`extractors/office.ts`):**
+   - `extract_text` *(default)*: extracts digital text per page via `pdfjs-dist` (`useSystemFonts: true`). Pages with low text (`< 30` chars) or embedded images are rendered via `@napi-rs/canvas` and passed through local OCR, merging any OCR lines missing from the digital layer.
    - `visual_images`: renders each page to PNG and runs the visual redaction pipeline above.
    - DOCX (`mammoth`), XLSX (`exceljs`), and UTF-8 CSV/TXT/JSON/XML are extracted locally in memory and anonymized through Layers 1 & 2.
-4. **Redacted-Only Session Cache (`processor.js` + `store/redis.js`):**
+4. **Redacted-Only Session Cache (`processor.ts` + `store/redis.ts`):**
    - Stores only **already-redacted** attachment outputs under `lokyproxy:<tenantId>:session:<sessionId>:att:<hash>` with the session TTL, avoiding repeated OCR/PDF parsing on multi-turn follow-ups.
    - Cache keys include the effective image/PDF mode fingerprint so per-request overrides (`X-Loky-Image-Mode` / `X-Loky-Pdf-Mode`) never collide.
-5. **Per-Request Header Overrides (`server.js`):**
+5. **Per-Request Header Overrides (`server.ts`):**
    - Callers can override the server defaults per request with `X-Loky-Image-Mode: visual_redact | extract_text | block` and `X-Loky-Pdf-Mode: extract_text | visual_images | block`.
    - Invalid values return `400 invalid_header_override`; headers can never weaken `ATTACHMENTS_MODE=block`, `ATTACHMENT_IMAGE_MODE=block`, or `ATTACHMENT_PDF_MODE=block`, and are never forwarded upstream.
-6. **Optional Stateless Python Sidecar (`docproc/` + `docprocClient.js`):**
+6. **Optional Stateless Python Sidecar (`docproc/` + `docprocClient.ts`):**
    - When `DOCPROC_URL` is configured (default in `docker-compose.api.yml` and `docker-compose.dokploy.yml`), heavy PDF and vision tasks are delegated over internal HTTP to `docproc` with explicit container `mem_limit` and `MAX_CONCURRENCY` caps.
    - Replaces `tesseract.js`/`pdfjs-dist` with `RapidOCR` (PP-OCRv4 ONNX) and `pypdfium2` (both `Apache-2.0`), and adds non-text visual PII detection: **faces (`[FACE_n]`, YuNet ONNX with Haar fallback)**, **QR/barcodes (`[QR_n]`, `zxing-cpp`)**, and **handwritten signatures (`[SIGNATURE_n]`, Spanish label ROI cues + non-text ink clusters via OpenCV)**.
    - When `DOCPROC_URL` is unset (e.g. `yarn dev`), LokyProxy automatically falls back to its built-in Node.js OCR and PDF stack. If `docproc` is configured but unreachable, requests fail closed with HTTP `503`.

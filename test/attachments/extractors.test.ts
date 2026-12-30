@@ -2,13 +2,21 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import ExcelJS from 'exceljs';
 import { describe, it } from 'node:test';
-import { extractDocx, extractPlainText, extractXlsx } from '../../src/attachments/extractors/office.js';
-import { extractPdfPages } from '../../src/attachments/extractors/pdf.js';
-import { AttachmentError } from '../../src/attachments/inspect.js';
+import { extractDocx, extractPlainText, extractXlsx } from '../../src/attachments/extractors/office.ts';
+import { extractPdfPages } from '../../src/attachments/extractors/pdf.ts';
+import { AttachmentError } from '../../src/attachments/inspect.ts';
 
-function buildMinimalPdf({ text = null, numPages = 1, encrypted = false } = {}) {
-  const objects = [];
-  const addObj = (body) => {
+function buildMinimalPdf({
+  text = null,
+  numPages = 1,
+  encrypted = false,
+}: {
+  text?: string | null;
+  numPages?: number;
+  encrypted?: boolean;
+} = {}): Buffer {
+  const objects: string[] = [];
+  const addObj = (body: string): number => {
     objects.push(body);
     return objects.length;
   };
@@ -16,7 +24,7 @@ function buildMinimalPdf({ text = null, numPages = 1, encrypted = false } = {}) 
   const catalogId = addObj(''); // placeholder 1
   const pagesId = addObj(''); // placeholder 2
   const fontId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  const pageIds = [];
+  const pageIds: number[] = [];
 
   for (let i = 0; i < numPages; i += 1) {
     const contentStream = text
@@ -34,7 +42,7 @@ function buildMinimalPdf({ text = null, numPages = 1, encrypted = false } = {}) 
   objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
   objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${numPages} >>`;
 
-  let encryptId = null;
+  let encryptId: number | null = null;
   if (encrypted) {
     encryptId = addObj(
       '<< /Filter /Standard /V 1 /R 2 /O <0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF> /U <0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF> /P -4 >>',
@@ -60,9 +68,9 @@ function buildMinimalPdf({ text = null, numPages = 1, encrypted = false } = {}) 
   return Buffer.from(pdf, 'ascii');
 }
 
-function buildMinimalZip(files) {
-  const localParts = [];
-  const centralParts = [];
+function buildMinimalZip(files: Record<string, string | Buffer>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
   let offset = 0;
 
   for (const [name, content] of Object.entries(files)) {
@@ -125,7 +133,7 @@ describe('document extractors', () => {
 
     const mockOcr = {
       enabled: true,
-      async recognize(pngBuffer) {
+      async recognize(pngBuffer: Buffer) {
         ocrCalledWithPng = Buffer.isBuffer(pngBuffer)
           && pngBuffer[0] === 0x89
           && pngBuffer[1] === 0x50;
@@ -143,13 +151,13 @@ describe('document extractors', () => {
     const twoPagePdf = buildMinimalPdf({ text: 'Pagina con suficiente texto digital para pasar el minimo', numPages: 2 });
     await assert.rejects(
       () => extractPdfPages(twoPagePdf, { maxPages: 1 }),
-      (err) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_page_limit_exceeded',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_page_limit_exceeded',
     );
 
     const encryptedPdf = buildMinimalPdf({ text: 'Secreto', encrypted: true });
     await assert.rejects(
       () => extractPdfPages(encryptedPdf, { maxPages: 5 }),
-      (err) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'encrypted_pdf_unsupported',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'encrypted_pdf_unsupported',
     );
   });
 

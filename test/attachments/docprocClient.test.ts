@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createDocprocClient } from '../../src/attachments/docprocClient.js';
-import { AttachmentError } from '../../src/attachments/inspect.js';
+import { createDocprocClient } from '../../src/attachments/docprocClient.ts';
+import { AttachmentError } from '../../src/attachments/inspect.ts';
 
 describe('docproc sidecar client', () => {
   it('returns disabled client when url is unset', () => {
@@ -11,9 +11,12 @@ describe('docproc sidecar client', () => {
   });
 
   it('calls analyzeImage, extractPdfPages, and renderPdfToPngBuffers with auth header', async () => {
-    const calls = [];
-    const mockFetch = async (url, options) => {
-      calls.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+    const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof globalThis.fetch = async (input, options) => {
+      const url = String(input);
+      const headers = (options?.headers ?? {}) as Record<string, string>;
+      const body = JSON.parse(String(options?.body ?? '{}')) as Record<string, unknown>;
+      calls.push({ url, headers, body });
 
       if (url.endsWith('/v1/analyze-image')) {
         return new Response(JSON.stringify({
@@ -56,14 +59,14 @@ describe('docproc sidecar client', () => {
     assert.equal(status.host, 'docproc.internal:8000');
     assert.equal('authToken' in status, false);
 
-    const imgRes = await client.analyzeImage(Buffer.from('img-bytes'));
+    const imgRes = await client.analyzeImage!(Buffer.from('img-bytes'));
     assert.equal(imgRes.visualPii.length, 1);
     assert.equal(imgRes.visualPii[0].type, 'SIGNATURE');
 
-    const pdfRes = await client.extractPdfPages(Buffer.from('%PDF-1.4'), { maxPages: 10 });
+    const pdfRes = await client.extractPdfPages!(Buffer.from('%PDF-1.4'), { maxPages: 10 });
     assert.equal(pdfRes.numPages, 1);
 
-    const pages = await client.renderPdfToPngBuffers(Buffer.from('%PDF-1.4'), { maxPages: 10 });
+    const pages = await client.renderPdfToPngBuffers!(Buffer.from('%PDF-1.4'), { maxPages: 10 });
     assert.equal(pages.length, 1);
     assert.equal(pages[0].toString('utf8'), 'fake-png');
 
@@ -85,8 +88,8 @@ describe('docproc sidecar client', () => {
       },
     );
     await assert.rejects(
-      () => client422.extractPdfPages(Buffer.from('%PDF-1.4')),
-      (err) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'encrypted_pdf_unsupported',
+      () => client422.extractPdfPages!(Buffer.from('%PDF-1.4')),
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 422 && err.code === 'encrypted_pdf_unsupported',
     );
 
     const client413 = createDocprocClient(
@@ -99,8 +102,8 @@ describe('docproc sidecar client', () => {
       },
     );
     await assert.rejects(
-      () => client413.renderPdfToPngBuffers(Buffer.from('%PDF-1.4')),
-      (err) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_page_limit_exceeded',
+      () => client413.renderPdfToPngBuffers!(Buffer.from('%PDF-1.4')),
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_page_limit_exceeded',
     );
 
     const client500 = createDocprocClient(
@@ -108,8 +111,8 @@ describe('docproc sidecar client', () => {
       { fetchImpl: async () => new Response('boom', { status: 500 }) },
     );
     await assert.rejects(
-      () => client500.analyzeImage(Buffer.from('img')),
-      (err) => err instanceof AttachmentError && err.statusCode === 503 && err.code === 'attachment_processing_unavailable',
+      () => client500.analyzeImage!(Buffer.from('img')),
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 503 && err.code === 'attachment_processing_unavailable',
     );
 
     const clientNetErr = createDocprocClient(
@@ -117,8 +120,8 @@ describe('docproc sidecar client', () => {
       { fetchImpl: async () => { throw new Error('ECONNREFUSED'); } },
     );
     await assert.rejects(
-      () => clientNetErr.analyzeImage(Buffer.from('img')),
-      (err) => err instanceof AttachmentError && err.statusCode === 503 && err.code === 'attachment_processing_unavailable',
+      () => clientNetErr.analyzeImage!(Buffer.from('img')),
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 503 && err.code === 'attachment_processing_unavailable',
     );
   });
 });

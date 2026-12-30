@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, it } from 'node:test';
-import { createStore } from '../../src/store/redis.js';
+import { createStore, type RedisLikeClient } from '../../src/store/redis.ts';
 
 describe('session store', () => {
   it('falls back to in-memory store with TTL and isolation from mutation', async () => {
-    const warnings = [];
+    const warnings: unknown[] = [];
     const store = createStore({
       redisUrl: null,
       ttlSeconds: 0.08,
@@ -22,6 +22,7 @@ describe('session store', () => {
     // Mutate original object; stored copy must remain untouched.
     mapping.reverse['[DNI_1]'] = 'MUTATED';
     const retrieved = await store.getMapping('sess-1');
+    assert.ok(retrieved);
     assert.equal(retrieved.reverse['[DNI_1]'], '12345678Z');
 
     // Tenant isolation
@@ -44,9 +45,9 @@ describe('session store', () => {
   });
 
   it('interacts with Redis client using tenant-scoped keys and EX TTL', async () => {
-    const calls = [];
-    const backing = new Map();
-    const mockClient = {
+    const calls: unknown[][] = [];
+    const backing = new Map<string, string>();
+    const mockClient: RedisLikeClient = {
       on() {},
       async get(key) {
         calls.push(['get', key]);

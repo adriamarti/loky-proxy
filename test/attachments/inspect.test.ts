@@ -8,7 +8,7 @@ import {
   neutralizeFilename,
   parseDataUri,
   sniffMimeType,
-} from '../../src/attachments/inspect.js';
+} from '../../src/attachments/inspect.ts';
 
 describe('attachment inspection', () => {
   it('parses base64 data URIs and raw base64 payloads', () => {
@@ -26,21 +26,21 @@ describe('attachment inspection', () => {
   it('blocks remote URLs and enforces size limits', () => {
     assert.throws(
       () => parseDataUri('https://example.com/dni.png'),
-      (err) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
     );
     assert.throws(
       () => parseDataUri('http://169.254.169.254/latest/meta-data/'),
-      (err) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
     );
     assert.throws(
       () => parseDataUri('file:///etc/passwd'),
-      (err) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 400 && err.code === 'remote_attachment_blocked',
     );
 
     const big = Buffer.alloc(2048, 0x41);
     assert.throws(
       () => parseDataUri(`data:text/plain;base64,${big.toString('base64')}`, { maxBytes: 1024 }),
-      (err) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_too_large',
+      (err: unknown) => err instanceof AttachmentError && err.statusCode === 413 && err.code === 'attachment_too_large',
     );
   });
 

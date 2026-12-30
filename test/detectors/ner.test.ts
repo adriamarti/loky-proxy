@@ -5,7 +5,9 @@ import {
   chunkTextForNer,
   createNerDetector,
   mergeNerTokens,
-} from '../../src/detectors/ner.js';
+  type NerPipelineRunner,
+  type NerSpan,
+} from '../../src/detectors/ner.ts';
 
 describe('NER token merging and alignment', () => {
   it('merges BIO tags, WordPiece ## subwords and consecutive B-PER tokens', () => {
@@ -47,8 +49,18 @@ describe('NER token merging and alignment', () => {
 
   it('aligns entities without offsets, expands to word boundaries, respects allowlist and skips placeholders', () => {
     const text = 'Paciente [DNI_1]: María García trabaja en Iberdrola en España.';
-    const spans = [
-      { type: 'PERSON', pieces: [{ text: 'Mar', isSubword: false }, { text: 'ía', isSubword: true }, { text: 'Garc', isSubword: false }], score: 0.99, start: null, end: null },
+    const spans: NerSpan[] = [
+      {
+        type: 'PERSON',
+        pieces: [
+          { text: 'Mar', isSubword: false },
+          { text: 'ía', isSubword: true },
+          { text: 'Garc', isSubword: false },
+        ],
+        score: 0.99,
+        start: null,
+        end: null,
+      },
       { type: 'ORG', pieces: [{ text: 'Iberdrola', isSubword: false }], score: 0.96, start: null, end: null },
       { type: 'LOC', pieces: [{ text: 'España', isSubword: false }], score: 0.95, start: null, end: null },
       { type: 'ORG', pieces: [{ text: 'DNI', isSubword: false }], score: 0.99, start: 10, end: 13 },
@@ -75,6 +87,7 @@ describe('NER token merging and alignment', () => {
       assert.ok(chunks[i].offset > chunks[i - 1].offset);
     }
     const last = chunks.at(-1);
+    assert.ok(last);
     assert.equal(last.offset + last.text.length, longText.length);
   });
 
@@ -94,18 +107,22 @@ describe('NER token merging and alignment', () => {
       {
         async loadPipeline() {
           loadCalls += 1;
-          const runner = async (text) => {
-            if (text.includes('Ana Ruiz')) {
-              return [
-                { entity: 'B-PER', word: 'Ana', score: 0.95, index: 1, start: null, end: null },
-                { entity: 'I-PER', word: 'Ruiz', score: 0.96, index: 2, start: null, end: null },
-              ];
-            }
-            return [];
-          };
-          runner.dispose = async () => {
-            disposed = true;
-          };
+          const runner: NerPipelineRunner = Object.assign(
+            async (text: string) => {
+              if (text.includes('Ana Ruiz')) {
+                return [
+                  { entity: 'B-PER', word: 'Ana', score: 0.95, index: 1, start: null, end: null },
+                  { entity: 'I-PER', word: 'Ruiz', score: 0.96, index: 2, start: null, end: null },
+                ];
+              }
+              return [];
+            },
+            {
+              dispose: async () => {
+                disposed = true;
+              },
+            },
+          );
           return runner;
         },
       },
@@ -134,7 +151,7 @@ describe('NER token merging and alignment', () => {
 
   it('blocks built-in PII label acronyms like DNI/IBAN/USER and strips trailing PERSON connectors', () => {
     const text = 'María García López del despacho pregunta por su DNI, IBAN y rol USER.';
-    const spans = [
+    const spans: NerSpan[] = [
       {
         type: 'PERSON',
         pieces: [

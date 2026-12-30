@@ -1,50 +1,113 @@
-import { createCanvas, DOMMatrix, ImageData, Path2D } from '@napi-rs/canvas';
+import { createRequire } from 'node:module';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { AttachmentError } from '../inspect.js';
+import { AttachmentError } from '../inspect.ts';
+import type { OcrEngine } from '../ocr.ts';
 
-if (typeof globalThis.DOMMatrix === 'undefined') {
-  globalThis.DOMMatrix = DOMMatrix;
-}
-if (typeof globalThis.ImageData === 'undefined') {
-  globalThis.ImageData = ImageData;
-}
-if (typeof globalThis.Path2D === 'undefined') {
-  globalThis.Path2D = Path2D;
+interface CanvasContextLike {
+  fillStyle: string;
+  fillRect(x: number, y: number, w: number, h: number): void;
 }
 
-const IMAGE_PAINT_OPS = new Set([
-  pdfjsLib.OPS.paintImageXObject,
-  pdfjsLib.OPS.paintInlineImageXObject,
-  pdfjsLib.OPS.paintImageMaskXObject,
-].filter((op) => typeof op === 'number'));
+interface CanvasLike {
+  getContext(type: '2d'): CanvasContextLike;
+  toBuffer(mime: 'image/png'): Buffer;
+}
 
-function normalizeLineForDedup(line) {
+interface NapiCanvasModule {
+  createCanvas(width: number, height: number): CanvasLike;
+  DOMMatrix: unknown;
+  ImageData: unknown;
+  Path2D: unknown;
+}
+
+const require = createRequire(import.meta.url);
+const napiCanvas = require('@napi-rs/canvas') as NapiCanvasModule;
+const globalPolyfills = globalThis as Record<string, unknown>;
+
+if (typeof globalPolyfills.DOMMatrix === 'undefined') {
+  globalPolyfills.DOMMatrix = napiCanvas.DOMMatrix;
+}
+if (typeof globalPolyfills.ImageData === 'undefined') {
+  globalPolyfills.ImageData = napiCanvas.ImageData;
+}
+if (typeof globalPolyfills.Path2D === 'undefined') {
+  globalPolyfills.Path2D = napiCanvas.Path2D;
+}
+
+const IMAGE_PAINT_OPS = new Set<number>(
+  [
+    pdfjsLib.OPS.paintImageXObject,
+    pdfjsLib.OPS.paintInlineImageXObject,
+    pdfjsLib.OPS.paintImageMaskXObject,
+  ].filter((op): op is number => typeof op === 'number'),
+);
+
+export interface ExtractedPdfPage {
+  pageNumber: number;
+  text: string;
+  usedOcr: boolean;
+}
+
+export interface ExtractPdfResult {
+  numPages: number;
+  pages: ExtractedPdfPage[];
+}
+
+export interface ExtractPdfOptions {
+  maxPages?: number;
+  ocrEngine?: Pick<OcrEngine, 'enabled' | 'recognize'> | null;
+  minDigitalChars?: number;
+  scale?: number;
+}
+
+interface PdfPageLike {
+  getViewport(params: { scale: number }): { width: number; height: number };
+  render(params: { canvasContext: unknown; viewport: unknown }): { promise: Promise<void> };
+  getTextContent(): Promise<{ items?: unknown[] }>;
+  getOperatorList?(): Promise<{ fnArray?: ArrayLike<number> }>;
+  cleanup?(): void;
+}
+
+interface PdfDocumentLike {
+  numPages: number;
+  getPage(pageNumber: number): Promise<PdfPageLike>;
+}
+
+interface PdfLoadingTaskLike {
+  promise: Promise<PdfDocumentLike>;
+  destroy?(): Promise<void>;
+}
+
+function normalizeLineForDedup(line: string): string {
   return line.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function isEncryptedPdfError(err) {
-  if (!err) return false;
-  if (err.name === 'PasswordException') return true;
-  if (typeof err.message === 'string' && /password|encrypted/i.test(err.message)) {
+function isEncryptedPdfError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const typed = err as { name?: string; message?: string };
+  if (typed.name === 'PasswordException') return true;
+  if (typeof typed.message === 'string' && /password|encrypted/i.test(typed.message)) {
     return true;
   }
   return false;
 }
 
-async function openPdfDocument(buffer, maxPages) {
-  let loadingTask;
-  let pdfDoc;
+async function openPdfDocument(
+  buffer: Buffer,
+  maxPages: number,
+): Promise<{ pdfDoc: PdfDocumentLike; loadingTask: PdfLoadingTaskLike }> {
+  let loadingTask: PdfLoadingTaskLike | undefined;
+  let pdfDoc: PdfDocumentLike;
   try {
     loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
       useSystemFonts: true,
-      isEvalSupported: false,
       disableFontFace: true,
       verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
-    });
+    }) as unknown as PdfLoadingTaskLike;
     pdfDoc = await loadingTask.promise;
   } catch (err) {
-    await loadingTask?.destroy?.().catch(() => {});
+    await loadingTask?.destroy?.()?.catch(() => {});
     if (isEncryptedPdfError(err)) {
       throw new AttachmentError(
         422,
@@ -52,11 +115,12 @@ async function openPdfDocument(buffer, maxPages) {
         'Encrypted or password-protected PDFs cannot be inspected for personal data',
       );
     }
-    throw new AttachmentError(422, 'malformed_attachment', `Failed to parse PDF: ${err.message}`);
+    const message = err instanceof Error ? err.message : String(err);
+    throw new AttachmentError(422, 'malformed_attachment', `Failed to parse PDF: ${message}`);
   }
 
   if (pdfDoc.numPages > maxPages) {
-    await loadingTask.destroy();
+    await loadingTask.destroy?.();
     throw new AttachmentError(
       413,
       'attachment_page_limit_exceeded',
@@ -67,11 +131,11 @@ async function openPdfDocument(buffer, maxPages) {
   return { pdfDoc, loadingTask };
 }
 
-export async function renderPageToPng(page, scale = 2.0) {
+export async function renderPageToPng(page: PdfPageLike, scale = 2.0): Promise<Buffer> {
   const viewport = page.getViewport({ scale });
   const width = Math.max(1, Math.ceil(viewport.width));
   const height = Math.max(1, Math.ceil(viewport.height));
-  const canvas = createCanvas(width, height);
+  const canvas = napiCanvas.createCanvas(width, height);
   const context = canvas.getContext('2d');
 
   // White background ensures transparent PDFs OCR reliably
@@ -86,18 +150,21 @@ export async function renderPageToPng(page, scale = 2.0) {
   return canvas.toBuffer('image/png');
 }
 
-export async function extractPageDigitalText(page) {
+export async function extractPageDigitalText(page: PdfPageLike): Promise<string> {
   const textContent = await page.getTextContent();
   const items = Array.isArray(textContent?.items) ? textContent.items : [];
   if (items.length === 0) return '';
 
   let output = '';
-  let lastY = null;
+  let lastY: number | null = null;
 
-  for (const item of items) {
+  for (const rawItem of items) {
+    const item = rawItem as { str?: unknown; transform?: unknown; hasEOL?: boolean };
     if (!item || typeof item.str !== 'string') continue;
     const str = item.str;
-    const y = Array.isArray(item.transform) ? item.transform[5] : null;
+    const y = Array.isArray(item.transform) && typeof item.transform[5] === 'number'
+      ? item.transform[5]
+      : null;
 
     if (lastY !== null && y !== null && Math.abs(y - lastY) > 2.5 && !output.endsWith('\n')) {
       output += '\n';
@@ -121,7 +188,7 @@ export async function extractPageDigitalText(page) {
     .join('\n');
 }
 
-export async function pageHasEmbeddedImages(page) {
+export async function pageHasEmbeddedImages(page: PdfPageLike): Promise<boolean> {
   if (IMAGE_PAINT_OPS.size === 0 || typeof page.getOperatorList !== 'function') {
     return false;
   }
@@ -136,10 +203,10 @@ export async function pageHasEmbeddedImages(page) {
   return false;
 }
 
-function mergeDigitalAndOcrText(digitalText, ocrText) {
+function mergeDigitalAndOcrText(digitalText: string, ocrText: string): string {
   if (!ocrText || !ocrText.trim()) return digitalText;
   const normalizedDigital = normalizeLineForDedup(digitalText);
-  const newLines = [];
+  const newLines: string[] = [];
 
   for (const rawLine of ocrText.split('\n')) {
     const line = rawLine.trim();
@@ -156,16 +223,16 @@ function mergeDigitalAndOcrText(digitalText, ocrText) {
 }
 
 export async function extractPdfPages(
-  buffer,
+  buffer: Buffer,
   {
     maxPages = 30,
     ocrEngine = null,
     minDigitalChars = 30,
     scale = 2.0,
-  } = {},
-) {
+  }: ExtractPdfOptions = {},
+): Promise<ExtractPdfResult> {
   const { pdfDoc, loadingTask } = await openPdfDocument(buffer, maxPages);
-  const pages = [];
+  const pages: ExtractedPdfPage[] = [];
 
   try {
     for (let pageNumber = 1; pageNumber <= pdfDoc.numPages; pageNumber += 1) {
@@ -216,13 +283,16 @@ export async function extractPdfPages(
 
     return { numPages: pdfDoc.numPages, pages };
   } finally {
-    await loadingTask.destroy();
+    await loadingTask.destroy?.();
   }
 }
 
-export async function renderPdfToPngBuffers(buffer, { maxPages = 30, scale = 2.0 } = {}) {
+export async function renderPdfToPngBuffers(
+  buffer: Buffer,
+  { maxPages = 30, scale = 2.0 }: { maxPages?: number; scale?: number } = {},
+): Promise<Buffer[]> {
   const { pdfDoc, loadingTask } = await openPdfDocument(buffer, maxPages);
-  const buffers = [];
+  const buffers: Buffer[] = [];
 
   try {
     for (let pageNumber = 1; pageNumber <= pdfDoc.numPages; pageNumber += 1) {
@@ -236,6 +306,6 @@ export async function renderPdfToPngBuffers(buffer, { maxPages = 30, scale = 2.0
     }
     return buffers;
   } finally {
-    await loadingTask.destroy();
+    await loadingTask.destroy?.();
   }
 }

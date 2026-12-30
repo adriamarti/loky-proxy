@@ -1,11 +1,70 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import sharp from 'sharp';
-import { buildServer } from '../src/server.js';
+import type { ChatCompletionRequest, ChatMessageContentPart } from '../src/engine/anonymizer.ts';
+import { buildServer } from '../src/server.ts';
 
-function startMockUpstream() {
-  const receivedRequests = [];
+interface RecordedRequest {
+  path: string;
+  auth: string | undefined;
+  headers?: http.IncomingHttpHeaders;
+  body?: ChatCompletionRequest;
+}
+
+interface MockUpstream {
+  url: string;
+  receivedRequests: RecordedRequest[];
+  close: () => Promise<void>;
+}
+
+interface HealthResponse {
+  status: string;
+  store: string;
+  blockBinaryAttachments: boolean;
+  attachments?: {
+    mode: string;
+    engine: string;
+    imageMode: string;
+    pdfMode: string;
+    docproc: { enabled: boolean };
+    ocr: { enabled: boolean };
+  };
+  ner: {
+    enabled: boolean;
+    ready: boolean;
+  };
+}
+
+interface ModelsResponse {
+  data: Array<{ id: string }>;
+}
+
+interface ErrorResponse {
+  error: {
+    message: string;
+    code?: string;
+  };
+}
+
+interface JsonChatResponse {
+  choices: Array<{
+    message: {
+      content: string;
+    };
+  }>;
+}
+
+function getPort(address: AddressInfo | string | null): number {
+  if (!address || typeof address === 'string') {
+    throw new Error('Expected server to listen on a TCP port');
+  }
+  return address.port;
+}
+
+function startMockUpstream(): Promise<MockUpstream> {
+  const receivedRequests: RecordedRequest[] = [];
 
   const server = http.createServer(async (req, res) => {
     if (req.url === '/v1/models' && req.method === 'GET') {
@@ -16,9 +75,11 @@ function startMockUpstream() {
     }
 
     if (req.url === '/v1/chat/completions' && req.method === 'POST') {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as ChatCompletionRequest;
       receivedRequests.push({
         path: req.url,
         auth: req.headers.authorization,
@@ -32,7 +93,8 @@ function startMockUpstream() {
           'cache-control': 'no-cache',
         });
 
-        const fragments = body.messages[0]?.content?.includes('[PERSON_1]')
+        const firstContent = body.messages[0]?.content;
+        const fragments = typeof firstContent === 'string' && firstContent.includes('[PERSON_1]')
           ? ['Cliente: [PER', 'SON_1] | DNI: [D', 'NI_1]']
           : ['DNI: [D', 'NI_', '1] | IBAN: [IB', 'AN_1]'];
 
@@ -59,7 +121,7 @@ function startMockUpstream() {
 
       const rawLast = body.messages[body.messages.length - 1]?.content;
       const lastUserText = Array.isArray(rawLast)
-        ? rawLast.filter((p) => p?.type === 'text').map((p) => p.text).join('\n')
+        ? rawLast.filter((p) => p?.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n')
         : (rawLast || '');
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
@@ -82,32 +144,34 @@ function startMockUpstream() {
 
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
+      const port = getPort(server.address());
       resolve({
         url: `http://127.0.0.1:${port}/v1`,
         receivedRequests,
-        close: () => new Promise((r) => server.close(r)),
+        close: () => new Promise<void>((r) => server.close(() => r())),
       });
     });
   });
 }
 
-function parseSSEText(raw) {
+function parseSSEText(raw: string): string {
   let content = '';
   for (const line of raw.split('\n')) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
     if (data === '[DONE]') continue;
-    const parsed = JSON.parse(data);
+    const parsed = JSON.parse(data) as {
+      choices?: Array<{ delta?: { content?: string } }>;
+    };
     content += parsed.choices?.[0]?.delta?.content || '';
   }
   return content;
 }
 
 describe('LokyProxy server end-to-end', () => {
-  let upstream;
-  let app;
-  let baseUrl;
+  let upstream: MockUpstream;
+  let app: ReturnType<typeof buildServer>;
+  let baseUrl: string;
   const proxyToken = 'proxy-secret-token';
   const upstreamKey = 'sk-upstream-secret';
 
@@ -130,7 +194,7 @@ describe('LokyProxy server end-to-end', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const { port } = app.server.address();
+    const port = getPort(app.server.address());
     baseUrl = `http://127.0.0.1:${port}`;
   });
 
@@ -142,7 +206,7 @@ describe('LokyProxy server end-to-end', () => {
   it('serves /health without authentication including NER status', async () => {
     const res = await fetch(`${baseUrl}/health`);
     assert.equal(res.status, 200);
-    const body = await res.json();
+    const body = (await res.json()) as HealthResponse;
     assert.equal(body.status, 'ok');
     assert.equal(body.store, 'memory');
     assert.equal(body.blockBinaryAttachments, true);
@@ -157,7 +221,7 @@ describe('LokyProxy server end-to-end', () => {
       headers: { authorization: `Bearer ${proxyToken}` },
     });
     assert.equal(resModelsOk.status, 200);
-    const models = await resModelsOk.json();
+    const models = (await resModelsOk.json()) as ModelsResponse;
     assert.equal(models.data[0].id, 'mock-model');
 
     const resChatBadAuth = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -208,11 +272,12 @@ describe('LokyProxy server end-to-end', () => {
     assert.equal(res.headers.get('x-loky-session-id'), 'sess-json-1');
 
     const lastUpstream = upstream.receivedRequests.at(-1);
+    assert.ok(lastUpstream?.body);
     assert.equal(lastUpstream.auth, `Bearer ${upstreamKey}`);
     const sentContent = lastUpstream.body.messages[0].content;
     assert.equal(sentContent, 'DNI [DNI_1], IBAN [IBAN_1], email [EMAIL_1]');
 
-    const json = await res.json();
+    const json = (await res.json()) as JsonChatResponse;
     assert.equal(json.choices[0].message.content, `Eco: DNI ${dni}, IBAN ${iban}, email ${email}`);
   });
 
@@ -259,7 +324,8 @@ describe('LokyProxy server end-to-end', () => {
       body: JSON.stringify(payload1),
     });
     const autoSession1 = res1.headers.get('x-loky-session-id');
-    assert.match(autoSession1 || '', /^auto-/);
+    assert.ok(autoSession1);
+    assert.match(autoSession1, /^auto-/);
     assert.equal(autoSession1.includes('12345678'), false);
 
     const payload2 = {
@@ -281,10 +347,10 @@ describe('LokyProxy server end-to-end', () => {
     const autoSession2 = res2.headers.get('x-loky-session-id');
     assert.equal(autoSession2, autoSession1);
 
-    const sentLast = upstream.receivedRequests.at(-1).body.messages[2].content;
+    const sentLast = upstream.receivedRequests.at(-1)?.body?.messages[2].content;
     assert.equal(sentLast, 'Confirma el DNI [DNI_1] y añade [DNI_2]');
 
-    const json2 = await res2.json();
+    const json2 = (await res2.json()) as JsonChatResponse;
     assert.equal(json2.choices[0].message.content, 'Eco: Confirma el DNI 12345678Z y añade 00000000T');
   });
 
@@ -312,7 +378,7 @@ describe('LokyProxy server end-to-end', () => {
     });
 
     assert.equal(blockedRes.status, 400);
-    const blockedJson = await blockedRes.json();
+    const blockedJson = (await blockedRes.json()) as ErrorResponse;
     assert.equal(blockedJson.error.code, 'binary_attachment_blocked');
     assert.match(blockedJson.error.message, /image_url/);
     assert.match(blockedJson.error.message, /file/);
@@ -336,7 +402,7 @@ describe('LokyProxy server end-to-end', () => {
     );
 
     await allowApp.listen({ host: '127.0.0.1', port: 0 });
-    const allowUrl = `http://127.0.0.1:${allowApp.server.address().port}`;
+    const allowUrl = `http://127.0.0.1:${getPort(allowApp.server.address())}`;
 
     try {
       const allowedRes = await fetch(`${allowUrl}/v1/chat/completions`, {
@@ -359,7 +425,7 @@ describe('LokyProxy server end-to-end', () => {
         }),
       });
       assert.equal(allowedRes.status, 200);
-      const forwarded = upstream.receivedRequests.at(-1).body.messages[0].content;
+      const forwarded = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
       assert.equal(forwarded[0].text, 'Revisa este DNI [DNI_1]');
       assert.equal(forwarded[1].type, 'image_url');
     } finally {
@@ -388,10 +454,11 @@ describe('LokyProxy server end-to-end', () => {
     assert.equal(resUserA.headers.get('x-loky-tenant-id'), 'user-a');
     assert.equal(resUserA.headers.get('x-loky-session-id'), 'chat-shared');
     const upstreamReqA = upstream.receivedRequests.at(-1);
+    assert.ok(upstreamReqA?.headers);
     assert.equal(upstreamReqA.headers['x-openwebui-user-email'], undefined);
     assert.equal(upstreamReqA.headers['x-openwebui-user-name'], undefined);
     assert.equal(upstreamReqA.headers['x-openwebui-user-id'], undefined);
-    assert.equal((await resUserA.json()).choices[0].message.content, 'Eco: Mi DNI es 12345678Z');
+    assert.equal(((await resUserA.json()) as JsonChatResponse).choices[0].message.content, 'Eco: Mi DNI es 12345678Z');
 
     // Different user with the exact same chat ID and a different DNI must get its own isolated [DNI_1]
     const resUserB = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -410,8 +477,8 @@ describe('LokyProxy server end-to-end', () => {
 
     assert.equal(resUserB.status, 200);
     assert.equal(resUserB.headers.get('x-loky-tenant-id'), 'user-b');
-    assert.equal(upstream.receivedRequests.at(-1).body.messages[0].content, 'Mi DNI es [DNI_1]');
-    assert.equal((await resUserB.json()).choices[0].message.content, 'Eco: Mi DNI es 00000000T');
+    assert.equal(upstream.receivedRequests.at(-1)?.body?.messages[0].content, 'Mi DNI es [DNI_1]');
+    assert.equal(((await resUserB.json()) as JsonChatResponse).choices[0].message.content, 'Eco: Mi DNI es 00000000T');
   });
 
   it('derives distinct auto session IDs for different tenants with identical prompts', async () => {
@@ -450,7 +517,7 @@ describe('LokyProxy server end-to-end', () => {
 });
 
 describe('LokyProxy hybrid NER integration', () => {
-  let upstream;
+  let upstream: MockUpstream;
 
   before(async () => {
     upstream = await startMockUpstream();
@@ -463,11 +530,19 @@ describe('LokyProxy hybrid NER integration', () => {
   it('redacts PERSON/ORG/ADDRESS/CARD/NSS and re-identifies SSE stream', async () => {
     const mockNer = {
       enabled: true,
-      async detect(text) {
+      async detect(text: string) {
         const out = [];
         const pIdx = text.indexOf('María García');
         if (pIdx !== -1) {
-          out.push({ type: 'PERSON', raw: 'María García', canonical: 'maría garcía', start: pIdx, end: pIdx + 12 });
+          out.push({
+            type: 'PERSON' as const,
+            raw: 'María García',
+            canonical: 'maría garcía',
+            start: pIdx,
+            end: pIdx + 12,
+            score: 0.99,
+            source: 'ner' as const,
+          });
         }
         return out;
       },
@@ -494,10 +569,10 @@ describe('LokyProxy hybrid NER integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
 
     try {
-      const health = await (await fetch(`${url}/health`)).json();
+      const health = (await (await fetch(`${url}/health`)).json()) as HealthResponse;
       assert.equal(health.ner.ready, true);
 
       const res = await fetch(`${url}/v1/chat/completions`, {
@@ -515,7 +590,7 @@ describe('LokyProxy hybrid NER integration', () => {
       });
 
       assert.equal(res.status, 200);
-      assert.equal(upstream.receivedRequests.at(-1).body.messages[0].content, '[PERSON_1] tiene DNI [DNI_1]');
+      assert.equal(upstream.receivedRequests.at(-1)?.body?.messages[0].content, '[PERSON_1] tiene DNI [DNI_1]');
       assert.equal(parseSSEText(await res.text()), 'Cliente: María García | DNI: 12345678Z');
     } finally {
       await app.close();
@@ -570,7 +645,7 @@ describe('LokyProxy hybrid NER integration', () => {
     await failOpenApp.listen({ host: '127.0.0.1', port: 0 });
 
     try {
-      const closedUrl = `http://127.0.0.1:${failClosedApp.server.address().port}`;
+      const closedUrl = `http://127.0.0.1:${getPort(failClosedApp.server.address())}`;
       const resClosed = await fetch(`${closedUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
@@ -581,7 +656,7 @@ describe('LokyProxy hybrid NER integration', () => {
       });
       assert.equal(resClosed.status, 503);
 
-      const openUrl = `http://127.0.0.1:${failOpenApp.server.address().port}`;
+      const openUrl = `http://127.0.0.1:${getPort(failOpenApp.server.address())}`;
       const resOpen = await fetch(`${openUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
@@ -591,7 +666,7 @@ describe('LokyProxy hybrid NER integration', () => {
         }),
       });
       assert.equal(resOpen.status, 200);
-      assert.equal(upstream.receivedRequests.at(-1).body.messages[0].content, 'María García tiene DNI [DNI_1]');
+      assert.equal(upstream.receivedRequests.at(-1)?.body?.messages[0].content, 'María García tiene DNI [DNI_1]');
     } finally {
       await failClosedApp.close();
       await failOpenApp.close();
@@ -599,7 +674,7 @@ describe('LokyProxy hybrid NER integration', () => {
   });
 });
 
-function buildMinimalPdfBuffer(text) {
+function buildMinimalPdfBuffer(text: string): Buffer {
   const content = `BT /F1 12 Tf 40 720 Td (${text.replace(/[()\\]/g, '\\$&')}) Tj ET`;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
@@ -624,9 +699,9 @@ function buildMinimalPdfBuffer(text) {
 }
 
 describe('LokyProxy multimodal attachments integration', () => {
-  let upstream;
-  let pngBase64;
-  let pngDataUri;
+  let upstream: MockUpstream;
+  let pngBase64: string;
+  let pngDataUri: string;
 
   before(async () => {
     upstream = await startMockUpstream();
@@ -655,6 +730,7 @@ describe('LokyProxy multimodal attachments integration', () => {
           ],
         };
       },
+      async warmup() {},
       getStatus() {
         return { enabled: true, ready: true, loading: false, languages: ['spa', 'eng'], error: null };
       },
@@ -689,13 +765,13 @@ describe('LokyProxy multimodal attachments integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
 
     try {
-      const health = await (await fetch(`${url}/health`)).json();
+      const health = (await (await fetch(`${url}/health`)).json()) as HealthResponse;
       assert.equal(health.blockBinaryAttachments, false);
-      assert.equal(health.attachments.mode, 'anonymize');
-      assert.equal(health.attachments.imageMode, 'visual_redact');
+      assert.equal(health.attachments?.mode, 'anonymize');
+      assert.equal(health.attachments?.imageMode, 'visual_redact');
 
       // Turn 1: attachment-only message gets deterministic auto session ID
       const res1 = await fetch(`${url}/v1/chat/completions`, {
@@ -718,14 +794,15 @@ describe('LokyProxy multimodal attachments integration', () => {
       assert.match(sess1 || '', /^auto-/);
       assert.equal(ocrCalls, 1);
 
-      const sentParts = upstream.receivedRequests.at(-1).body.messages[0].content;
+      const sentParts = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
       assert.equal(sentParts[0].type, 'image_url');
-      assert.match(sentParts[0].image_url.url, /^data:image\/png;base64,/);
-      assert.notEqual(sentParts[0].image_url.url, pngDataUri, 'image must be visually modified');
+      const sentImgUrl = (sentParts[0].image_url as { url: string }).url;
+      assert.match(sentImgUrl, /^data:image\/png;base64,/);
+      assert.notEqual(sentImgUrl, pngDataUri, 'image must be visually modified');
       assert.equal(sentParts[1].type, 'text');
-      assert.match(sentParts[1].text, /\[DNI_1\]/);
+      assert.match(String(sentParts[1].text), /\[DNI_1\]/);
 
-      const json1 = await res1.json();
+      const json1 = (await res1.json()) as JsonChatResponse;
       assert.match(json1.choices[0].message.content, /12345678Z/);
 
       // Turn 2: same image in same session must hit redacted attachment cache (OCR not called again)
@@ -734,7 +811,7 @@ describe('LokyProxy multimodal attachments integration', () => {
         headers: {
           authorization: 'Bearer secret',
           'content-type': 'application/json',
-          'x-session-id': sess1,
+          'x-session-id': sess1 as string,
         },
         body: JSON.stringify({
           model: 'mock-model',
@@ -773,7 +850,8 @@ describe('LokyProxy multimodal attachments integration', () => {
       });
 
       assert.equal(pdfRes.status, 200);
-      const sentPdfText = upstream.receivedRequests.at(-1).body.messages[0].content[0].text;
+      const sentPdfParts = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
+      const sentPdfText = String(sentPdfParts[0].text);
       assert.equal(sentPdfText.includes('Nomina_Maria_Garcia'), false);
       assert.equal(sentPdfText.includes('12345678Z'), false);
       assert.equal(sentPdfText.includes('ana@despacho.es'), false);
@@ -781,7 +859,7 @@ describe('LokyProxy multimodal attachments integration', () => {
       assert.match(sentPdfText, /\[DNI_1\]/);
       assert.match(sentPdfText, /\[EMAIL_1\]/);
 
-      const pdfJson = await pdfRes.json();
+      const pdfJson = (await pdfRes.json()) as JsonChatResponse;
       assert.match(pdfJson.choices[0].message.content, /12345678Z/);
       assert.match(pdfJson.choices[0].message.content, /ana@despacho\.es/);
     } finally {
@@ -795,6 +873,7 @@ describe('LokyProxy multimodal attachments integration', () => {
       async recognize() {
         throw new Error('Tesseract worker crashed');
       },
+      async warmup() {},
       getStatus() {
         return { enabled: true, ready: false, loading: false, languages: ['spa'], error: 'crashed' };
       },
@@ -828,8 +907,8 @@ describe('LokyProxy multimodal attachments integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
-    const post = (content) => fetch(`${url}/v1/chat/completions`, {
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
+    const post = (content: ChatMessageContentPart[]): Promise<Response> => fetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'mock-model', messages: [{ role: 'user', content }] }),
@@ -838,23 +917,23 @@ describe('LokyProxy multimodal attachments integration', () => {
     try {
       const remoteRes = await post([{ type: 'image_url', image_url: { url: 'https://example.com/dni.png' } }]);
       assert.equal(remoteRes.status, 400);
-      assert.equal((await remoteRes.json()).error.code, 'remote_attachment_blocked');
+      assert.equal(((await remoteRes.json()) as ErrorResponse).error.code, 'remote_attachment_blocked');
 
       const audioRes = await post([{ type: 'input_audio', input_audio: { data: 'AA==', format: 'wav' } }]);
       assert.equal(audioRes.status, 400);
-      assert.equal((await audioRes.json()).error.code, 'unsupported_attachment_type');
+      assert.equal(((await audioRes.json()) as ErrorResponse).error.code, 'unsupported_attachment_type');
 
       const bigB64 = Buffer.alloc(1024, 0x41).toString('base64');
       const bigRes = await post([{ type: 'file', file: { filename: 'big.txt', file_data: `data:text/plain;base64,${bigB64}` } }]);
       assert.equal(bigRes.status, 413);
-      assert.equal((await bigRes.json()).error.code, 'attachment_too_large');
+      assert.equal(((await bigRes.json()) as ErrorResponse).error.code, 'attachment_too_large');
 
       const tinyPng = await sharp({
         create: { width: 10, height: 10, channels: 3, background: { r: 255, g: 255, b: 255 } },
       }).png().toBuffer();
       const ocrFailRes = await post([{ type: 'image_url', image_url: { url: `data:image/png;base64,${tinyPng.toString('base64')}` } }]);
       assert.equal(ocrFailRes.status, 503);
-      assert.equal((await ocrFailRes.json()).error.code, 'attachment_processing_unavailable');
+      assert.equal(((await ocrFailRes.json()) as ErrorResponse).error.code, 'attachment_processing_unavailable');
     } finally {
       await app.close();
     }
@@ -874,6 +953,7 @@ describe('LokyProxy multimodal attachments integration', () => {
           ],
         };
       },
+      async warmup() {},
       getStatus() {
         return { enabled: true, ready: true, loading: false, languages: ['spa', 'eng'], error: null };
       },
@@ -908,8 +988,11 @@ describe('LokyProxy multimodal attachments integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
-    const postWithHeaders = (content, extraHeaders = {}) => fetch(`${url}/v1/chat/completions`, {
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
+    const postWithHeaders = (
+      content: ChatMessageContentPart[],
+      extraHeaders: Record<string, string> = {},
+    ): Promise<Response> => fetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         authorization: 'Bearer secret',
@@ -921,13 +1004,12 @@ describe('LokyProxy multimodal attachments integration', () => {
     });
 
     try {
-      // 1. Default image mode (visual_redact) populates cache for visual_redact
       const resVisual = await postWithHeaders([{ type: 'image_url', image_url: { url: pngDataUri } }]);
       assert.equal(resVisual.status, 200);
       assert.equal(ocrCalls, 1);
-      assert.equal(upstream.receivedRequests.at(-1).body.messages[0].content[0].type, 'image_url');
+      const visualParts = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
+      assert.equal(visualParts[0].type, 'image_url');
 
-      // 2. Override image mode to extract_text on same image + session must miss visual_redact cache
       const resText = await postWithHeaders(
         [{ type: 'image_url', image_url: { url: pngDataUri } }],
         { 'x-loky-image-mode': 'extract_text' },
@@ -935,11 +1017,11 @@ describe('LokyProxy multimodal attachments integration', () => {
       assert.equal(resText.status, 200);
       assert.equal(ocrCalls, 2);
       const upstreamTextReq = upstream.receivedRequests.at(-1);
-      assert.equal(upstreamTextReq.headers['x-loky-image-mode'], undefined);
-      assert.equal(upstreamTextReq.body.messages[0].content[0].type, 'text');
-      assert.match(upstreamTextReq.body.messages[0].content[0].text, /\[DNI_1\]/);
+      assert.equal(upstreamTextReq?.headers?.['x-loky-image-mode'], undefined);
+      const textParts = upstreamTextReq?.body?.messages[0].content as ChatMessageContentPart[];
+      assert.equal(textParts[0].type, 'text');
+      assert.match(String(textParts[0].text), /\[DNI_1\]/);
 
-      // 3. Repeat extract_text hits its own cache entry (OCR not called again)
       const resTextCached = await postWithHeaders(
         [{ type: 'image_url', image_url: { url: pngDataUri } }],
         { 'x-loky-image-mode': 'extract_text' },
@@ -947,7 +1029,6 @@ describe('LokyProxy multimodal attachments integration', () => {
       assert.equal(resTextCached.status, 200);
       assert.equal(ocrCalls, 2);
 
-      // 4. Override PDF mode to visual_images renders and redacts PDF page as image_url
       const pdfBuf = buildMinimalPdfBuffer('Contrato DNI 12345678Z');
       const resPdfVisual = await postWithHeaders(
         [{
@@ -961,19 +1042,19 @@ describe('LokyProxy multimodal attachments integration', () => {
       );
       assert.equal(resPdfVisual.status, 200);
       const upstreamPdfReq = upstream.receivedRequests.at(-1);
-      assert.equal(upstreamPdfReq.headers['x-loky-pdf-mode'], undefined);
-      assert.equal(upstreamPdfReq.body.messages[0].content[0].type, 'image_url');
-      assert.match(upstreamPdfReq.body.messages[0].content[0].image_url.url, /^data:image\/png;base64,/);
-      assert.equal(upstreamPdfReq.body.messages[0].content[1].type, 'text');
-      assert.match(upstreamPdfReq.body.messages[0].content[1].text, /\[DNI_1\]/);
+      assert.equal(upstreamPdfReq?.headers?.['x-loky-pdf-mode'], undefined);
+      const pdfVisualParts = upstreamPdfReq?.body?.messages[0].content as ChatMessageContentPart[];
+      assert.equal(pdfVisualParts[0].type, 'image_url');
+      assert.match((pdfVisualParts[0].image_url as { url: string }).url, /^data:image\/png;base64,/);
+      assert.equal(pdfVisualParts[1].type, 'text');
+      assert.match(String(pdfVisualParts[1].text), /\[DNI_1\]/);
 
-      // 5. Override to block rejects only that request type
       const resImgBlock = await postWithHeaders(
         [{ type: 'image_url', image_url: { url: pngDataUri } }],
         { 'x-loky-image-mode': 'block' },
       );
       assert.equal(resImgBlock.status, 400);
-      assert.equal((await resImgBlock.json()).error.code, 'binary_attachment_blocked');
+      assert.equal(((await resImgBlock.json()) as ErrorResponse).error.code, 'binary_attachment_blocked');
 
       const resPdfBlock = await postWithHeaders(
         [{
@@ -986,22 +1067,21 @@ describe('LokyProxy multimodal attachments integration', () => {
         { 'x-loky-pdf-mode': 'block' },
       );
       assert.equal(resPdfBlock.status, 400);
-      assert.equal((await resPdfBlock.json()).error.code, 'binary_attachment_blocked');
+      assert.equal(((await resPdfBlock.json()) as ErrorResponse).error.code, 'binary_attachment_blocked');
 
-      // 6. Invalid header values return 400 invalid_header_override
       const resBadImg = await postWithHeaders(
         [{ type: 'image_url', image_url: { url: pngDataUri } }],
         { 'x-loky-image-mode': 'passthrough' },
       );
       assert.equal(resBadImg.status, 400);
-      assert.equal((await resBadImg.json()).error.code, 'invalid_header_override');
+      assert.equal(((await resBadImg.json()) as ErrorResponse).error.code, 'invalid_header_override');
 
       const resBadPdf = await postWithHeaders(
         [{ type: 'text', text: 'hola' }],
         { 'x-loky-pdf-mode': 'raw' },
       );
       assert.equal(resBadPdf.status, 400);
-      assert.equal((await resBadPdf.json()).error.code, 'invalid_header_override');
+      assert.equal(((await resBadPdf.json()) as ErrorResponse).error.code, 'invalid_header_override');
     } finally {
       await app.close();
     }
@@ -1035,7 +1115,7 @@ describe('LokyProxy multimodal attachments integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
 
     try {
       const resImg = await fetch(`${url}/v1/chat/completions`, {
@@ -1051,7 +1131,7 @@ describe('LokyProxy multimodal attachments integration', () => {
         }),
       });
       assert.equal(resImg.status, 400);
-      assert.equal((await resImg.json()).error.code, 'invalid_header_override');
+      assert.equal(((await resImg.json()) as ErrorResponse).error.code, 'invalid_header_override');
 
       const resPdf = await fetch(`${url}/v1/chat/completions`, {
         method: 'POST',
@@ -1066,7 +1146,7 @@ describe('LokyProxy multimodal attachments integration', () => {
         }),
       });
       assert.equal(resPdf.status, 400);
-      assert.equal((await resPdf.json()).error.code, 'invalid_header_override');
+      assert.equal(((await resPdf.json()) as ErrorResponse).error.code, 'invalid_header_override');
     } finally {
       await app.close();
     }
@@ -1074,8 +1154,10 @@ describe('LokyProxy multimodal attachments integration', () => {
 
   it('delegates image/PDF processing to docproc sidecar, redacts FACE/QR/SIGNATURE, and fails closed when unreachable', async () => {
     const docprocServer = http.createServer(async (req, res) => {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
       if (req.url === '/v1/analyze-image') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
@@ -1106,8 +1188,8 @@ describe('LokyProxy multimodal attachments integration', () => {
       res.end();
     });
 
-    await new Promise((resolve) => docprocServer.listen(0, '127.0.0.1', resolve));
-    const docprocPort = docprocServer.address().port;
+    await new Promise<void>((resolve) => docprocServer.listen(0, '127.0.0.1', () => resolve()));
+    const docprocPort = getPort(docprocServer.address());
 
     const app = buildServer(
       {
@@ -1143,13 +1225,13 @@ describe('LokyProxy multimodal attachments integration', () => {
     );
 
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const url = `http://127.0.0.1:${app.server.address().port}`;
+    const url = `http://127.0.0.1:${getPort(app.server.address())}`;
 
     try {
-      const health = await (await fetch(`${url}/health`)).json();
-      assert.equal(health.attachments.engine, 'docproc');
-      assert.equal(health.attachments.docproc.enabled, true);
-      assert.equal(health.attachments.ocr.enabled, false);
+      const health = (await (await fetch(`${url}/health`)).json()) as HealthResponse;
+      assert.equal(health.attachments?.engine, 'docproc');
+      assert.equal(health.attachments?.docproc.enabled, true);
+      assert.equal(health.attachments?.ocr.enabled, false);
 
       const imgRes = await fetch(`${url}/v1/chat/completions`, {
         method: 'POST',
@@ -1164,12 +1246,12 @@ describe('LokyProxy multimodal attachments integration', () => {
         }),
       });
       assert.equal(imgRes.status, 200);
-      const sentImgParts = upstream.receivedRequests.at(-1).body.messages[0].content;
+      const sentImgParts = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
       assert.equal(sentImgParts[0].type, 'image_url');
-      assert.match(sentImgParts[1].text, /\[DNI_1\]/);
-      assert.match(sentImgParts[1].text, /\[FACE_1\]/);
-      assert.match(sentImgParts[1].text, /\[QR_1\]/);
-      assert.match(sentImgParts[1].text, /\[SIGNATURE_1\]/);
+      assert.match(String(sentImgParts[1].text), /\[DNI_1\]/);
+      assert.match(String(sentImgParts[1].text), /\[FACE_1\]/);
+      assert.match(String(sentImgParts[1].text), /\[QR_1\]/);
+      assert.match(String(sentImgParts[1].text), /\[SIGNATURE_1\]/);
 
       const pdfBuf = buildMinimalPdfBuffer('Dummy');
       const pdfRes = await fetch(`${url}/v1/chat/completions`, {
@@ -1194,15 +1276,16 @@ describe('LokyProxy multimodal attachments integration', () => {
         }),
       });
       assert.equal(pdfRes.status, 200);
-      const sentPdfText = upstream.receivedRequests.at(-1).body.messages[0].content[0].text;
+      const sentPdfParts = upstream.receivedRequests.at(-1)?.body?.messages[0].content as ChatMessageContentPart[];
+      const sentPdfText = String(sentPdfParts[0].text);
       assert.match(sentPdfText, /\[DNI_1\]/);
       assert.match(sentPdfText, /\[EMAIL_1\]/);
-      const pdfJson = await pdfRes.json();
+      const pdfJson = (await pdfRes.json()) as JsonChatResponse;
       assert.match(pdfJson.choices[0].message.content, /12345678Z/);
       assert.match(pdfJson.choices[0].message.content, /ana@despacho\.es/);
     } finally {
       await app.close();
-      await new Promise((resolve) => docprocServer.close(resolve));
+      await new Promise<void>((resolve) => docprocServer.close(() => resolve()));
     }
 
     // Unreachable docproc must fail closed with HTTP 503
@@ -1237,7 +1320,7 @@ describe('LokyProxy multimodal attachments integration', () => {
 
     await deadApp.listen({ host: '127.0.0.1', port: 0 });
     try {
-      const deadUrl = `http://127.0.0.1:${deadApp.server.address().port}`;
+      const deadUrl = `http://127.0.0.1:${getPort(deadApp.server.address())}`;
       const res503 = await fetch(`${deadUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: {
@@ -1250,7 +1333,7 @@ describe('LokyProxy multimodal attachments integration', () => {
         }),
       });
       assert.equal(res503.status, 503);
-      assert.equal((await res503.json()).error.code, 'attachment_processing_unavailable');
+      assert.equal(((await res503.json()) as ErrorResponse).error.code, 'attachment_processing_unavailable');
     } finally {
       await deadApp.close();
     }

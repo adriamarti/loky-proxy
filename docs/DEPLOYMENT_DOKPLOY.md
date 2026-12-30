@@ -146,4 +146,5 @@ curl -N https://proxy.yourdomain.com/v1/chat/completions \
 ## 5. Operations & Updates
 - **Persistent volumes:** `lokyproxy-models` (`/app/.cache/models`) caches the ~180 MB ONNX NER weights, and `docproc-cache` (`/app/.cache/docproc`) caches YuNet face detector weights.
 - **Swap/safety net:** configure 2 GB of swap on the host Linux VPS to absorb occasional image builds in Dokploy.
-- **Graceful shutdown:** `src/server.js` handles `SIGINT`/`SIGTERM`, closing Fastify, `ocrEngine`, `nerDetector`, and `ioredis`.
+- **Graceful shutdown:** `src/server.ts` handles `SIGINT`/`SIGTERM`, closing Fastify, `ocrEngine`, `nerDetector`, and `ioredis`.
+- **Swapping models (Phase 3):** update `NER_MODEL` in Dokploy and redeploy. Old model folders inside `/app/.cache/models` can be pruned manually whenever you want to reclaim disk space.

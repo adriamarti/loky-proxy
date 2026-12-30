@@ -1,8 +1,49 @@
 import sharp from 'sharp';
-import { anonymizeTextAsync } from '../engine/anonymizer.js';
-import { AttachmentError } from './inspect.js';
+import type { NerDetector } from '../detectors/ner.ts';
+import {
+  anonymizeTextAsync,
+  type AnonymizeStats,
+  type AppliedPiiMatch,
+  type SessionMapping,
+} from '../engine/anonymizer.ts';
+import type { DocprocClient, VisualPiiItem } from './docprocClient.ts';
+import { AttachmentError } from './inspect.ts';
+import type { OcrEngine, OcrWord } from './ocr.ts';
 
-function escapeXml(str) {
+export interface IndexedOcrWord extends OcrWord {
+  start: number;
+  end: number;
+}
+
+export interface RedactionBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  type: string;
+}
+
+export interface RedactImageOptions {
+  ocrEngine?: Pick<OcrEngine, 'enabled' | 'recognize'> | null;
+  docprocClient?: Pick<DocprocClient, 'enabled' | 'analyzeImage'> | null;
+  nerDetector?: Pick<NerDetector, 'enabled' | 'detect'> | null;
+  outputMime?: string;
+  maxImageDimension?: number;
+}
+
+export interface RedactImageResult {
+  buffer: Buffer;
+  mime: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  redactionBoxes: RedactionBox[];
+  placeholders: string[];
+  stats: AnonymizeStats;
+  ocrText: string;
+}
+
+function escapeXml(str: string): string {
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -11,7 +52,9 @@ function escapeXml(str) {
     .replace(/'/g, '&#39;');
 }
 
-export function buildIndexedOcrText(words) {
+export function buildIndexedOcrText(
+  words: readonly OcrWord[] | undefined,
+): { text: string; indexedWords: IndexedOcrWord[] } {
   if (!Array.isArray(words) || words.length === 0) {
     return { text: '', indexedWords: [] };
   }
@@ -24,9 +67,9 @@ export function buildIndexedOcrText(words) {
     return { text: '', indexedWords: [] };
   }
 
-  const indexedWords = [];
+  const indexedWords: IndexedOcrWord[] = [];
   let text = '';
-  let prevLineIndex = null;
+  let prevLineIndex: number | null = null;
 
   for (const word of validWords) {
     const cleanText = word.text.trim();
@@ -54,7 +97,12 @@ export function buildIndexedOcrText(words) {
   return { text, indexedWords };
 }
 
-export function mapSpansToRedactionBoxes(indexedWords, appliedMatches, width, height) {
+export function mapSpansToRedactionBoxes(
+  indexedWords: readonly IndexedOcrWord[] | undefined,
+  appliedMatches: ReadonlyArray<Pick<AppliedPiiMatch, 'type' | 'placeholder' | 'start' | 'end'>> | undefined,
+  width: number,
+  height: number,
+): RedactionBox[] {
   if (
     !Array.isArray(indexedWords)
     || indexedWords.length === 0
@@ -64,7 +112,7 @@ export function mapSpansToRedactionBoxes(indexedWords, appliedMatches, width, he
     return [];
   }
 
-  const boxes = [];
+  const boxes: RedactionBox[] = [];
 
   for (const match of appliedMatches) {
     const overlapping = indexedWords.filter(
@@ -72,7 +120,7 @@ export function mapSpansToRedactionBoxes(indexedWords, appliedMatches, width, he
     );
     if (overlapping.length === 0) continue;
 
-    const byLine = new Map();
+    const byLine = new Map<number, IndexedOcrWord[]>();
     for (const word of overlapping) {
       const lineKey = Number.isInteger(word.lineIndex) ? word.lineIndex : 0;
       let group = byLine.get(lineKey);
@@ -125,14 +173,19 @@ export function mapSpansToRedactionBoxes(indexedWords, appliedMatches, width, he
   return boxes;
 }
 
-export function mapVisualPiiToRedactionBoxes(visualPii, mapping, width, height) {
+export function mapVisualPiiToRedactionBoxes(
+  visualPii: readonly VisualPiiItem[] | undefined,
+  mapping: SessionMapping,
+  width: number,
+  height: number,
+): { boxes: RedactionBox[]; counts: Record<string, number>; total: number; placeholders: string[] } {
   if (!Array.isArray(visualPii) || visualPii.length === 0) {
     return { boxes: [], counts: {}, total: 0, placeholders: [] };
   }
 
-  const boxes = [];
-  const counts = {};
-  const placeholders = [];
+  const boxes: RedactionBox[] = [];
+  const counts: Record<string, number> = {};
+  const placeholders: string[] = [];
   let total = 0;
 
   for (const item of visualPii) {
@@ -182,8 +235,8 @@ export function mapVisualPiiToRedactionBoxes(visualPii, mapping, width, height) 
   return { boxes, counts, total, placeholders };
 }
 
-export function buildRedactionSvg(boxes, width, height) {
-  const elements = [];
+export function buildRedactionSvg(boxes: readonly RedactionBox[], width: number, height: number): string {
+  const elements: string[] = [];
 
   for (const box of boxes) {
     const label = String(box.label || '[REDACTED]');
@@ -212,7 +265,10 @@ export function buildRedactionSvg(boxes, width, height) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${elements.join('')}</svg>`;
 }
 
-export async function normalizeImageForOcr(imageBuffer, { maxImageDimension = 4096 } = {}) {
+export async function normalizeImageForOcr(
+  imageBuffer: Buffer,
+  { maxImageDimension = 4096 }: { maxImageDimension?: number } = {},
+): Promise<{ buffer: Buffer; width: number; height: number }> {
   try {
     // .rotate() materializes EXIF orientation into actual pixels before OCR and compositing.
     const { data, info } = await sharp(imageBuffer)
@@ -232,21 +288,22 @@ export async function normalizeImageForOcr(imageBuffer, { maxImageDimension = 40
       height: info.height,
     };
   } catch (err) {
-    throw new AttachmentError(422, 'malformed_attachment', `Failed to decode image: ${err.message}`);
+    const message = err instanceof Error ? err.message : String(err);
+    throw new AttachmentError(422, 'malformed_attachment', `Failed to decode image: ${message}`);
   }
 }
 
 export async function redactImageBuffer(
-  imageBuffer,
-  mapping,
+  imageBuffer: Buffer,
+  mapping: SessionMapping,
   {
     ocrEngine,
     docprocClient,
     nerDetector,
     outputMime = 'image/png',
     maxImageDimension = 4096,
-  } = {},
-) {
+  }: RedactImageOptions = {},
+): Promise<RedactImageResult> {
   if (!docprocClient?.enabled && !ocrEngine?.enabled) {
     throw new AttachmentError(
       503,
@@ -256,9 +313,9 @@ export async function redactImageBuffer(
   }
 
   const normalized = await normalizeImageForOcr(imageBuffer, { maxImageDimension });
-  const analysis = docprocClient?.enabled
-    ? await docprocClient.analyzeImage(normalized.buffer, { maxDimension: maxImageDimension })
-    : await ocrEngine.recognize(normalized.buffer);
+  const analysis: { text: string; words: OcrWord[]; visualPii?: VisualPiiItem[] } = docprocClient?.enabled
+    ? await docprocClient.analyzeImage!(normalized.buffer, { maxDimension: maxImageDimension })
+    : await ocrEngine!.recognize(normalized.buffer);
   const { text, indexedWords } = buildIndexedOcrText(analysis?.words || []);
 
   // Fallback to raw OCR text if worker returned text without structured word bboxes
@@ -300,12 +357,12 @@ export async function redactImageBuffer(
   }
 
   // Always re-encode WITHOUT .withMetadata() so EXIF/GPS/XMP/ICC tags are stripped.
-  const targetMime = outputMime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+  const targetMime: 'image/png' | 'image/jpeg' = outputMime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
   const redactedBuffer = targetMime === 'image/jpeg'
     ? await pipeline.jpeg({ quality: 90 }).toBuffer()
     : await pipeline.png().toBuffer();
 
-  const mergedCounts = { ...anonymized.counts };
+  const mergedCounts: Record<string, number> = { ...anonymized.counts };
   for (const [type, count] of Object.entries(visualResult.counts)) {
     mergedCounts[type] = (mergedCounts[type] || 0) + count;
   }

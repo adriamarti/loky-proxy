@@ -9,7 +9,7 @@ const REMOTE_URL_REGEX = /^(?:https?|file|ftp):\/\//i;
 const BASE64_CLEAN_REGEX = /\s+/g;
 const BASE64_VALID_REGEX = /^[A-Za-z0-9+/]*={0,2}$/;
 
-const TEXT_EXTENSIONS = new Map([
+const TEXT_EXTENSIONS = new Map<string, string>([
   ['.txt', 'text/plain'],
   ['.csv', 'text/csv'],
   ['.md', 'text/markdown'],
@@ -20,7 +20,7 @@ const TEXT_EXTENSIONS = new Map([
   ['.htm', 'text/html'],
 ]);
 
-const MIME_TO_SAFE_NAME = new Map([
+const MIME_TO_SAFE_NAME = new Map<string, (index: number) => string>([
   ['application/pdf', (i) => `documento_${i}.pdf`],
   [DOCX_MIME, (i) => `documento_${i}.docx`],
   [XLSX_MIME, (i) => `hoja_calculo_${i}.xlsx`],
@@ -38,8 +38,34 @@ const MIME_TO_SAFE_NAME = new Map([
   ['application/xml', (i) => `archivo_${i}.xml`],
 ]);
 
+export interface ParsedDataUri {
+  buffer: Buffer;
+  declaredMime: string | null;
+}
+
+export interface ParseDataUriOptions {
+  allowRemoteUrls?: boolean;
+  allowRawBase64?: boolean;
+  maxBytes?: number | null;
+}
+
+export type AttachmentKind = 'image' | 'file' | 'audio' | 'unknown';
+
+export interface ClassifiedAttachmentPart {
+  kind: AttachmentKind;
+  partType: string;
+  rawData: string | null;
+  declaredMime: string | null;
+  filename: string | null;
+  detail: string | null;
+}
+
 export class AttachmentError extends Error {
-  constructor(statusCode, code, message, details = null) {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(statusCode: number, code: string, message: string, details: unknown = null) {
     super(message);
     this.name = 'AttachmentError';
     this.statusCode = statusCode;
@@ -48,11 +74,11 @@ export class AttachmentError extends Error {
   }
 }
 
-export function sha256Hex(buffer) {
+export function sha256Hex(buffer: Buffer | string): string {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-export function neutralizeFilename(mime, index = 1) {
+export function neutralizeFilename(mime: string, index = 1): string {
   const normalized = String(mime || '').split(';')[0].trim().toLowerCase();
   const builder = MIME_TO_SAFE_NAME.get(normalized);
   if (builder) {
@@ -67,7 +93,7 @@ export function neutralizeFilename(mime, index = 1) {
   return `adjunto_${index}.bin`;
 }
 
-export function isValidUtf8TextBuffer(buffer) {
+export function isValidUtf8TextBuffer(buffer: Buffer): boolean {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     return false;
   }
@@ -82,11 +108,15 @@ export function isValidUtf8TextBuffer(buffer) {
   }
 }
 
-function hasOfficeEntry(buffer, entryName) {
+function hasOfficeEntry(buffer: Buffer, entryName: string): boolean {
   return buffer.includes(Buffer.from(entryName, 'ascii'));
 }
 
-export function sniffMimeType(buffer, declaredMime = null, filename = null) {
+export function sniffMimeType(
+  buffer: Buffer,
+  declaredMime: string | null = null,
+  filename: string | null = null,
+): string {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     return 'application/octet-stream';
   }
@@ -191,13 +221,16 @@ export function sniffMimeType(buffer, declaredMime = null, filename = null) {
     if (isDeclaredText) {
       return normalizedDeclared;
     }
-    return extMime;
+    return extMime as string;
   }
 
   return 'application/octet-stream';
 }
 
-export function parseDataUri(value, { allowRemoteUrls = false, allowRawBase64 = false, maxBytes = null } = {}) {
+export function parseDataUri(
+  value: unknown,
+  { allowRemoteUrls = false, allowRawBase64 = false, maxBytes = null }: ParseDataUriOptions = {},
+): ParsedDataUri {
   if (typeof value !== 'string') {
     throw new AttachmentError(400, 'malformed_attachment', 'Attachment data must be a string');
   }
@@ -222,8 +255,8 @@ export function parseDataUri(value, { allowRemoteUrls = false, allowRawBase64 = 
     );
   }
 
-  let declaredMime = null;
-  let base64Payload = null;
+  let declaredMime: string | null = null;
+  let base64Payload: string | null = null;
 
   const dataMatch = DATA_URI_REGEX.exec(trimmed);
   if (dataMatch) {
@@ -282,8 +315,13 @@ export function parseDataUri(value, { allowRemoteUrls = false, allowRawBase64 = 
   return { buffer, declaredMime };
 }
 
-export function classifyPart(part) {
-  if (!part || typeof part !== 'object') {
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+}
+
+export function classifyPart(part: unknown): ClassifiedAttachmentPart {
+  const obj = asRecord(part);
+  if (!obj) {
     return {
       kind: 'unknown',
       partType: 'unknown',
@@ -294,15 +332,18 @@ export function classifyPart(part) {
     };
   }
 
-  const partType = String(part.type || '').trim();
+  const partType = String(obj.type || '').trim();
 
-  if (partType === 'image_url' && part.image_url !== undefined) {
-    const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
-    const detail = typeof part.image_url === 'object' ? part.image_url?.detail ?? null : null;
+  if (partType === 'image_url' && obj.image_url !== undefined) {
+    const imgObj = asRecord(obj.image_url);
+    const url = typeof obj.image_url === 'string'
+      ? obj.image_url
+      : (typeof imgObj?.url === 'string' ? imgObj.url : null);
+    const detail = typeof imgObj?.detail === 'string' ? imgObj.detail : null;
     return {
       kind: 'image',
       partType: 'image_url',
-      rawData: url ?? null,
+      rawData: url,
       declaredMime: null,
       filename: null,
       detail,
@@ -310,13 +351,24 @@ export function classifyPart(part) {
   }
 
   if (partType === 'input_image') {
-    const url = typeof part.image_url === 'string'
-      ? part.image_url
-      : part.image_url?.url ?? part.input_image?.url ?? part.input_image?.image_url ?? null;
-    const detail = part.detail
-      ?? (typeof part.image_url === 'object' ? part.image_url?.detail : null)
-      ?? part.input_image?.detail
-      ?? null;
+    const imgObj = asRecord(obj.image_url);
+    const inputImgObj = asRecord(obj.input_image);
+    const url = typeof obj.image_url === 'string'
+      ? obj.image_url
+      : typeof imgObj?.url === 'string'
+        ? imgObj.url
+        : typeof inputImgObj?.url === 'string'
+          ? inputImgObj.url
+          : typeof inputImgObj?.image_url === 'string'
+            ? inputImgObj.image_url
+            : null;
+    const detail = typeof obj.detail === 'string'
+      ? obj.detail
+      : typeof imgObj?.detail === 'string'
+        ? imgObj.detail
+        : typeof inputImgObj?.detail === 'string'
+          ? inputImgObj.detail
+          : null;
     return {
       kind: 'image',
       partType: 'input_image',
@@ -327,9 +379,15 @@ export function classifyPart(part) {
     };
   }
 
-  if ((partType === 'file' || partType === 'input_file') && (part.file || part.input_file || part.file_data)) {
-    const fileObj = part.file || part.input_file || part;
-    const rawData = fileObj.file_data ?? fileObj.data ?? fileObj.url ?? null;
+  if ((partType === 'file' || partType === 'input_file') && (obj.file || obj.input_file || obj.file_data)) {
+    const fileObj = asRecord(obj.file) ?? asRecord(obj.input_file) ?? obj;
+    const rawData = typeof fileObj.file_data === 'string'
+      ? fileObj.file_data
+      : typeof fileObj.data === 'string'
+        ? fileObj.data
+        : typeof fileObj.url === 'string'
+          ? fileObj.url
+          : null;
     const filename = typeof fileObj.filename === 'string' ? fileObj.filename : null;
     const declaredMime = typeof fileObj.mime_type === 'string'
       ? fileObj.mime_type
@@ -346,7 +404,7 @@ export function classifyPart(part) {
     };
   }
 
-  if (partType === 'input_audio' || part.input_audio !== undefined) {
+  if (partType === 'input_audio' || obj.input_audio !== undefined) {
     return {
       kind: 'audio',
       partType: partType || 'input_audio',
