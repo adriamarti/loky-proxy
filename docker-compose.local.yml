@@ -1,0 +1,15 @@
+# Local development override for docker-compose.dokploy.yml
+# Usage:
+#   docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --build
+
+services:
+  lokyproxy:
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: development
+      DEBUG_LOG_REDACTED: ${DEBUG_LOG_REDACTED:-true}
+
+  open-webui:
+    ports:
+      - "127.0.0.1:8080:8080"

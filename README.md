@@ -73,6 +73,7 @@ loky-proxy/
 ├── SECURITY.md                # Security guarantees, threat model & GDPR checklist
 ├── LICENSE                    # Non-commercial, local, individual-use-only license
 ├── docker-compose.dokploy.yml # Ready-to-deploy multi-user stack (OpenWebUI + LokyProxy + Redis)
+├── docker-compose.local.yml   # Local override exposing 127.0.0.1:8080 and 127.0.0.1:3000
 ├── .env.example
 ├── .dockerignore
 ├── .gitignore
@@ -127,6 +128,21 @@ DEBUG_LOG_REDACTED=true
 ```bash
 yarn test
 ```
+
+### Full Local Stack with OpenWebUI (Docker Compose)
+
+To run **Redis + LokyProxy + OpenWebUI** locally with Docker Desktop running, add `REDIS_PASSWORD` and `WEBUI_SECRET_KEY` (generated via `openssl rand -hex 32`) to your `.env` and start the merged compose stack:
+
+```bash
+docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --build
+```
+
+- **OpenWebUI:** `http://localhost:8080` *(first registered user becomes Admin)*
+- **LokyProxy health:** `http://localhost:3000/health`
+- **Inspect redacted outbound logs:**
+  ```bash
+  docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml logs -f lokyproxy
+  ```
 
 ---
 
