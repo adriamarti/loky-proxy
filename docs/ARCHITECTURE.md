@@ -60,15 +60,21 @@ Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
 ---
 
-## 4. Session Consistency & TTL Vault
+## 4. Multi-User Isolation, Session Consistency & TTL Vault
 
+- **Tenant / user ID resolution (`resolveTenantId` in `src/server.js`):**
+  - Checks headers in order: `X-Tenant-Id` → `X-OpenWebUI-User-Id` → `X-User-Id` → `'default'`.
+  - Sanitizes safe identifiers or hashes arbitrary strings with SHA-256 (`usr-<24 hex>`).
+  - Never reads or logs `X-OpenWebUI-User-Name` or `X-OpenWebUI-User-Email`.
 - **Session ID resolution (`resolveSessionId` in `src/server.js`):**
-  - Uses sanitized `X-Session-Id` when supplied (hashed if it contains unsafe characters).
-  - Otherwise computes a deterministic SHA-256 digest of `model` + initial user message (`auto-<24 hex>`), keeping multi-turn conversations consistent without placing PII in session keys.
+  - Checks headers in order: `X-Session-Id` → `X-OpenWebUI-Chat-Id`.
+  - Otherwise computes a deterministic SHA-256 digest of `tenantId + model + initial user message` (`auto-<24 hex>`), keeping multi-turn conversations consistent and isolated per user without placing PII in session keys.
+- **Upstream header stripping:** outbound requests sent to the external LLM only include `content-type: application/json` and `authorization: Bearer <UPSTREAM_API_KEY>`, ensuring client/OpenWebUI identity headers are never leaked.
 - **Canonical deduplication:** mappings store `forward["<TYPE>:<canonical>"] -> placeholder` and `reverse[placeholder] -> raw`. Format variants such as `12345678z` and `12.345.678-Z` share `[DNI_1]`.
 - **Store abstraction (`src/store/redis.js`):**
   - Decoupled interface: `getMapping(sessionId, tenantId)`, `saveMapping(sessionId, mapping, ttl, tenantId)`, `deleteMapping(sessionId, tenantId)`, `close()`.
   - Redis key format: `lokyproxy:<tenantId>:session:<sessionId>` with `EX <SESSION_TTL_SECONDS>` (sliding TTL on every write).
+  - Responses include `X-Loky-Tenant-Id` and `X-Loky-Session-Id` headers.
   - When `REDIS_URL` is unset, falls back to an in-memory `Map` with lazy expiry and periodic `.unref()` cleanup.
 
 ---

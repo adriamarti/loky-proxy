@@ -65,13 +65,14 @@ loky-proxy/
 │   │   └── redis.js           # Session vault (ioredis with TTL or in-memory Map fallback)
 │   └── stream/
 │       └── reidentify.js      # UTF-8-safe SSE transform stream with per-choice prefix buffer
-├── test/                      # Automated suites using node:test (41 tests)
+├── test/                      # Automated suites using node:test (43 tests)
 ├── docs/
 │   ├── ARCHITECTURE.md        # Technical deep-dive into the hybrid pipeline & SSE buffering
-│   ├── DEPLOYMENT_DOKPLOY.md  # Step-by-step VPS deployment guide using Dokploy
+│   ├── DEPLOYMENT_DOKPLOY.md  # Step-by-step VPS deployment guide using Dokploy & OpenWebUI
 │   └── PHASE_3_FINETUNING.md  # Technical blueprint for Spanish NER fine-tuning, ONNX export & OCR
 ├── SECURITY.md                # Security guarantees, threat model & GDPR checklist
 ├── LICENSE                    # Non-commercial, local, individual-use-only license
+├── docker-compose.dokploy.yml # Ready-to-deploy multi-user stack (OpenWebUI + LokyProxy + Redis)
 ├── .env.example
 ├── .dockerignore
 ├── .gitignore
@@ -181,7 +182,7 @@ Designed for Docker, Dokploy, and Traefik health checks.
 Passthrough to `${UPSTREAM_API_URL}/models` for desktop/web clients (Jan, LibreChat, OpenWebUI) that fetch available models.
 
 ### `POST /v1/chat/completions` *(authenticated)*
-Main OpenAI-compatible endpoint. Accepts an optional `X-Session-Id` header for multi-turn consistency (when omitted, a deterministic SHA-256 hash of the initial conversation turn is derived without storing PII in the key).
+Main OpenAI-compatible endpoint. Supports multi-user isolation via `X-Tenant-Id`, `X-OpenWebUI-User-Id`, or `X-User-Id`, and conversation isolation via `X-Session-Id` or `X-OpenWebUI-Chat-Id` (when omitted, a tenant-scoped SHA-256 hash of the initial turn is derived without storing PII in the key). Client identity headers are never forwarded to the upstream LLM.
 
 ```bash
 curl -N http://localhost:3000/v1/chat/completions \

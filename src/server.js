@@ -57,17 +57,41 @@ function extractSeedText(messages) {
   return JSON.stringify(target);
 }
 
-function resolveSessionId(request) {
-  const headerVal = request.headers['x-session-id'];
-  if (typeof headerVal === 'string') {
-    const trimmed = headerVal.trim();
-    if (trimmed.length > 0) {
-      if (SESSION_ID_SAFE_REGEX.test(trimmed)) {
-        return trimmed;
-      }
-      const digest = crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 24);
-      return `hdr-${digest}`;
-    }
+function sanitizeIdentifier(raw, hashPrefix) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (SESSION_ID_SAFE_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  const digest = crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 24);
+  return `${hashPrefix}-${digest}`;
+}
+
+function resolveTenantId(request) {
+  const candidates = [
+    request.headers['x-tenant-id'],
+    request.headers['x-openwebui-user-id'],
+    request.headers['x-user-id'],
+  ];
+
+  for (const val of candidates) {
+    const sanitized = sanitizeIdentifier(val, 'usr');
+    if (sanitized) return sanitized;
+  }
+
+  return 'default';
+}
+
+function resolveSessionId(request, tenantId) {
+  const candidates = [
+    request.headers['x-session-id'],
+    request.headers['x-openwebui-chat-id'],
+  ];
+
+  for (const val of candidates) {
+    const sanitized = sanitizeIdentifier(val, 'hdr');
+    if (sanitized) return sanitized;
   }
 
   const seedText = extractSeedText(request.body?.messages);
@@ -78,7 +102,7 @@ function resolveSessionId(request) {
   const model = typeof request.body?.model === 'string' ? request.body.model : '';
   const digest = crypto
     .createHash('sha256')
-    .update(`${model}\n${seedText}`)
+    .update(`${tenantId}\n${model}\n${seedText}`)
     .digest('hex')
     .slice(0, 24);
   return `auto-${digest}`;
@@ -185,8 +209,9 @@ export function buildServer(config, deps = {}) {
       }
     }
 
-    const sessionId = resolveSessionId(request);
-    const mapping = (await store.getMapping(sessionId)) || createEmptyMapping();
+    const tenantId = resolveTenantId(request);
+    const sessionId = resolveSessionId(request, tenantId);
+    const mapping = (await store.getMapping(sessionId, tenantId)) || createEmptyMapping();
 
     let redactedBody;
     let stats;
@@ -195,14 +220,14 @@ export function buildServer(config, deps = {}) {
     } catch (err) {
       if (nerConfig.failOpen) {
         request.log.warn(
-          { sessionId, err: err.message },
+          { tenantId, sessionId, err: err.message },
           'NER detector failed; falling back to Layer 1 regex due to NER_FAIL_OPEN=true',
         );
         ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, {
           nerDetector: null,
         }));
       } else {
-        request.log.error({ sessionId, err: err.message }, 'NER privacy engine failed');
+        request.log.error({ tenantId, sessionId, err: err.message }, 'NER privacy engine failed');
         return reply.code(503).send({
           error: {
             message: 'NER privacy model unavailable',
@@ -213,11 +238,12 @@ export function buildServer(config, deps = {}) {
     }
 
     if (stats.total > 0 || Object.keys(mapping.reverse).length > 0) {
-      await store.saveMapping(sessionId, mapping);
+      await store.saveMapping(sessionId, mapping, undefined, tenantId);
     }
 
     request.log.info(
       {
+        tenantId,
         sessionId,
         redacted: stats.counts,
         totalRedacted: stats.total,
@@ -229,7 +255,7 @@ export function buildServer(config, deps = {}) {
 
     if (config.debugLogRedacted) {
       request.log.info(
-        { sessionId, redactedMessages: redactedBody.messages },
+        { tenantId, sessionId, redactedMessages: redactedBody.messages },
         'DEBUG_LOG_REDACTED outbound messages',
       );
     }
@@ -274,6 +300,7 @@ export function buildServer(config, deps = {}) {
       return reply
         .code(upstreamRes.status)
         .header('content-type', contentType)
+        .header('x-loky-tenant-id', tenantId)
         .header('x-loky-session-id', sessionId)
         .send(errorText);
     }
@@ -290,7 +317,7 @@ export function buildServer(config, deps = {}) {
       pipeline(sourceStream, reidStream, (err) => {
         request.raw.off('close', onClose);
         if (err && !abortController.signal.aborted) {
-          request.log.warn({ err: err.message, sessionId }, 'SSE stream error');
+          request.log.warn({ err: err.message, tenantId, sessionId }, 'SSE stream error');
         }
       });
 
@@ -300,6 +327,7 @@ export function buildServer(config, deps = {}) {
         .header('Cache-Control', 'no-cache, no-transform')
         .header('Connection', 'keep-alive')
         .header('X-Accel-Buffering', 'no')
+        .header('X-Loky-Tenant-Id', tenantId)
         .header('X-Loky-Session-Id', sessionId)
         .send(reidStream);
     }
@@ -323,6 +351,7 @@ export function buildServer(config, deps = {}) {
 
     return reply
       .code(upstreamRes.status)
+      .header('X-Loky-Tenant-Id', tenantId)
       .header('X-Loky-Session-Id', sessionId)
       .send(reidentified);
   });

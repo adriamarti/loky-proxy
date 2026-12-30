@@ -18,7 +18,12 @@ function startMockUpstream() {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      receivedRequests.push({ path: req.url, auth: req.headers.authorization, body });
+      receivedRequests.push({
+        path: req.url,
+        auth: req.headers.authorization,
+        headers: req.headers,
+        body,
+      });
 
       if (body.stream) {
         res.writeHead(200, {
@@ -356,6 +361,87 @@ describe('LokyProxy server end-to-end', () => {
     } finally {
       await allowApp.close();
     }
+  });
+
+  it('isolates OpenWebUI users and chats in the store and strips identity headers upstream', async () => {
+    const resUserA = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${proxyToken}`,
+        'content-type': 'application/json',
+        'x-openwebui-user-id': 'user-a',
+        'x-openwebui-chat-id': 'chat-shared',
+        'x-openwebui-user-email': 'maria@despacho.es',
+        'x-openwebui-user-name': 'María García',
+      },
+      body: JSON.stringify({
+        model: 'mock-model',
+        messages: [{ role: 'user', content: 'Mi DNI es 12345678Z' }],
+      }),
+    });
+
+    assert.equal(resUserA.status, 200);
+    assert.equal(resUserA.headers.get('x-loky-tenant-id'), 'user-a');
+    assert.equal(resUserA.headers.get('x-loky-session-id'), 'chat-shared');
+    const upstreamReqA = upstream.receivedRequests.at(-1);
+    assert.equal(upstreamReqA.headers['x-openwebui-user-email'], undefined);
+    assert.equal(upstreamReqA.headers['x-openwebui-user-name'], undefined);
+    assert.equal(upstreamReqA.headers['x-openwebui-user-id'], undefined);
+    assert.equal((await resUserA.json()).choices[0].message.content, 'Eco: Mi DNI es 12345678Z');
+
+    // Different user with the exact same chat ID and a different DNI must get its own isolated [DNI_1]
+    const resUserB = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${proxyToken}`,
+        'content-type': 'application/json',
+        'x-openwebui-user-id': 'user-b',
+        'x-openwebui-chat-id': 'chat-shared',
+      },
+      body: JSON.stringify({
+        model: 'mock-model',
+        messages: [{ role: 'user', content: 'Mi DNI es 00000000T' }],
+      }),
+    });
+
+    assert.equal(resUserB.status, 200);
+    assert.equal(resUserB.headers.get('x-loky-tenant-id'), 'user-b');
+    assert.equal(upstream.receivedRequests.at(-1).body.messages[0].content, 'Mi DNI es [DNI_1]');
+    assert.equal((await resUserB.json()).choices[0].message.content, 'Eco: Mi DNI es 00000000T');
+  });
+
+  it('derives distinct auto session IDs for different tenants with identical prompts', async () => {
+    const resTenantA = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${proxyToken}`,
+        'content-type': 'application/json',
+        'x-tenant-id': 'tenant-a',
+      },
+      body: JSON.stringify({
+        model: 'mock-model',
+        messages: [{ role: 'user', content: 'Hola' }],
+      }),
+    });
+
+    const resTenantB = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${proxyToken}`,
+        'content-type': 'application/json',
+        'x-tenant-id': 'tenant-b',
+      },
+      body: JSON.stringify({
+        model: 'mock-model',
+        messages: [{ role: 'user', content: 'Hola' }],
+      }),
+    });
+
+    const sessA = resTenantA.headers.get('x-loky-session-id');
+    const sessB = resTenantB.headers.get('x-loky-session-id');
+    assert.match(sessA || '', /^auto-/);
+    assert.match(sessB || '', /^auto-/);
+    assert.notEqual(sessA, sessB);
   });
 });
 
