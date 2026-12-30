@@ -8,6 +8,10 @@ function buildKey(keyPrefix, tenantId, sessionId) {
   return `${keyPrefix}:${tenantId}:session:${sessionId}`;
 }
 
+function buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash) {
+  return `${keyPrefix}:${tenantId}:session:${sessionId}:att:${hash}`;
+}
+
 function createMemoryStore({ ttlSeconds, keyPrefix, logger, cleanupIntervalMs }) {
   logger?.warn?.(
     'REDIS_URL not configured; using in-memory session store with TTL (not suitable for multi-instance production)',
@@ -55,6 +59,27 @@ function createMemoryStore({ ttlSeconds, keyPrefix, logger, cleanupIntervalMs })
       entries.delete(key);
     },
 
+    async getAttachmentCache(tenantId, sessionId, hash) {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const entry = entries.get(key);
+      if (!entry) return null;
+
+      if (Date.now() >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+
+      return JSON.parse(entry.value);
+    },
+
+    async saveAttachmentCache(tenantId, sessionId, hash, value, ttl = ttlSeconds) {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      entries.set(key, {
+        value: JSON.stringify(value),
+        expiresAt: Date.now() + ttl * 1000,
+      });
+    },
+
     async close() {
       clearInterval(timer);
       entries.clear();
@@ -92,6 +117,18 @@ function createRedisStore({ redisUrl, ttlSeconds, keyPrefix, logger, redisClient
     async deleteMapping(sessionId, tenantId = 'default') {
       const key = buildKey(keyPrefix, tenantId, sessionId);
       await client.del(key);
+    },
+
+    async getAttachmentCache(tenantId, sessionId, hash) {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const raw = await client.get(key);
+      return raw ? JSON.parse(raw) : null;
+    },
+
+    async saveAttachmentCache(tenantId, sessionId, hash, value, ttl = ttlSeconds) {
+      const key = buildAttachmentCacheKey(keyPrefix, tenantId, sessionId, hash);
+      const exSeconds = Math.max(1, Math.ceil(ttl));
+      await client.set(key, JSON.stringify(value), 'EX', exSeconds);
     },
 
     async close() {

@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+pydantic>=2.9,<3
+pypdfium2>=4.30,<5
+rapidocr-onnxruntime>=1.4,<2
+opencv-python-headless>=4.10,<5
+Pillow>=11,<12
+zxing-cpp>=2.2,<3
+numpy>=1.26,<3

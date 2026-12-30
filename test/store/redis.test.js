@@ -87,4 +87,16 @@ describe('session store', () => {
       ['quit'],
     ]);
   });
+
+  it('caches redacted attachment results under session-scoped keys with TTL', async () => {
+    const store = createStore({ redisUrl: null, ttlSeconds: 0.08, cleanupIntervalMs: 5000 });
+    const cachedValue = { parts: [{ type: 'text', text: '[DNI_1]' }] };
+    await store.saveAttachmentCache('tenant-a', 'sess-1', 'hash-abc', cachedValue);
+    assert.deepEqual(await store.getAttachmentCache('tenant-a', 'sess-1', 'hash-abc'), cachedValue);
+    assert.equal(await store.getAttachmentCache('tenant-b', 'sess-1', 'hash-abc'), null);
+
+    await delay(110);
+    assert.equal(await store.getAttachmentCache('tenant-a', 'sess-1', 'hash-abc'), null);
+    await store.close();
+  });
 });

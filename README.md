@@ -1,6 +1,10 @@
 # LokyProxy
 
-A lightweight **Node.js (ESM)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
+A lightweight **single-process Node.js (ESM)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data in **text, images (visual redaction with labeled black boxes + EXIF stripping), PDFs (digital + scanned/hybrid OCR), DOCX, XLSX, and CSV/TXT** **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
+
+**Flexible runtime (local Node-only or API + Python sidecar):**
+- **Local dev (`yarn dev`):** runs 100% inside a single Node.js process (`tesseract.js` + `pdfjs-dist` + `sharp` + ONNX NER) — no Docker or Python required.
+- **Production API (`docker-compose.api.yml`):** pairs `lokyproxy` with the optional stateless **`docproc` Python sidecar** (`pypdfium2`, `RapidOCR` PP-OCRv4, `zxing-cpp`, `OpenCV`/YuNet) for superior mobile-photo OCR, isolated RAM/CPU limits, and visual redaction of **faces (`[FACE_n]`)**, **QR/barcodes (`[QR_n]`)**, and **handwritten signatures (`[SIGNATURE_n]`)**.
 
 Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
@@ -9,13 +13,14 @@ Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
 ```mermaid
 flowchart LR
-    Client["OpenAI Client\n(Jan / LibreChat / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
-    Server --> L1["Layer 1 (deterministic)\nsrc/detectors/es.js"]
-    Server --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.js"]
-    L1 --> Merge["Hybrid Merge\n(Layer 1 takes priority)"]
-    L2 --> Merge
-    Merge <--> Store["Session Vault (TTL)\nsrc/store/redis.js\n(ioredis or in-memory Map)"]
-    Server -->|Pseudonymized payload| LLM["External LLM\n(OpenAI / Gemini / Mistral)"]
+    Client["OpenAI Client\n(OpenWebUI / SDK / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
+    Server --> Att["Attachments & OCR Layer\nsrc/attachments/*\n(Node fallback or Python docproc)"]
+    Att --> L1["Layer 1 (deterministic)\nsrc/detectors/es.js"]
+    Server --> L1
+    L1 --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.js"]
+    L2 --> Merge["Hybrid Merge\n(Layer 1 takes priority)"]
+    Merge <--> Store["Session Vault + Redacted Cache\nsrc/store/redis.js\n(ioredis or in-memory Map)"]
+    Server -->|Pseudonymized text /\nvisually redacted images| LLM["External LLM\n(OpenAI / Gemini / Mistral)"]
     LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.js"]
     ReId -->|Re-identified response| Client
 ```
@@ -26,7 +31,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Phase 1 (MVP)** | Completed | OpenAI-compatible Fastify proxy, basic Layer 1 detectors (DNI, NIE, CIF, IBAN, phone, email), Redis with TTL + in-memory fallback, split-safe SSE streaming, and Dockerfile. |
 | **Phase 2 (Hybrid)** | Completed | Expanded Layer 1 (`CARD` Luhn, `NSS` TGSS, `ADDRESS`, `ORG` legal suffixes & firm/clinic prefixes) + Layer 2 **local CPU-only ONNX NER** (`Xenova/bert-base-multilingual-cased-ner-hrl`, `q8`, `~9–14 ms` on CPU), fail-closed `503`, `BLOCK_BINARY_ATTACHMENTS=true`, and `node:22-slim` Dockerfile. |
-| **Phase 3 (Fine-tuning & Documents)** | Next | Fine-tuning a dedicated Spanish encoder (`PlanTL-GOB-ES/roberta-base-bne` / `xlm-roberta-base`) exported to ONNX `q8`, **local PDF/OCR extraction (or multimodal document models)** to replace binary attachment blocking, and multi-tenant architecture. See [docs/PHASE_3_FINETUNING.md](docs/PHASE_3_FINETUNING.md). |
+| **Phase 2.5 (Multimodal Attachments)** | Completed | RAM-only anonymization for **images** (visual redaction with opaque `[PLACEHOLDER]` boxes + EXIF stripping), **PDFs** (digital + scanned/hybrid OCR or `visual_images`), **DOCX** (`mammoth`), **XLSX** (`exceljs`), and **CSV/TXT/JSON/XML**, OCR-tolerant Spanish ID detection, redacted-only session caching, per-request override headers (`X-Loky-Image-Mode` / `X-Loky-Pdf-Mode`), optional stateless Python `docproc` sidecar (`RapidOCR` PP-OCRv4, `pypdfium2`, `[FACE_n]`, `[QR_n]`, `[SIGNATURE_n]`), and dedicated API compose stack (`docker-compose.api.yml`). |
+| **Phase 3 (Fine-tuning)** | Next | Fine-tuning a dedicated Spanish encoder (`PlanTL-GOB-ES/roberta-base-bne` / `xlm-roberta-base`) exported to ONNX `q8`, and multi-tenant policy extensions. See [docs/PHASE_3_FINETUNING.md](docs/PHASE_3_FINETUNING.md). |
 
 ---
 
@@ -46,6 +52,9 @@ flowchart LR
 | `PHONE` | Layer 1 | Spanish phone numbers (`+34`, `(+34)`, `0034`, mobiles `6/7`, landlines `8/9`) | `[PHONE_1]` |
 | `PERSON` | Layer 2 (ONNX) | Full names and surnames in free text | `[PERSON_1]` |
 | `LOC` | Layer 2 (ONNX) | Cities, regions, and locations in free text | `[LOC_1]` |
+| `FACE` | Visual (`docproc`) | Human faces in images/scanned IDs (YuNet ONNX with Haar fallback) | `[FACE_1]` |
+| `QR` | Visual (`docproc`) | QR codes and barcodes (`zxing-cpp`) | `[QR_1]` |
+| `SIGNATURE` | Visual (`docproc`) | Handwritten signatures (Spanish label cues + non-text ink clusters) | `[SIGNATURE_1]` |
 
 ---
 
@@ -55,9 +64,18 @@ flowchart LR
 loky-proxy/
 ├── src/
 │   ├── server.js              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
-│   ├── config.js              # Environment variable parsing & validation (including NER_*)
+│   ├── config.js              # Environment variable parsing & validation (NER_*, ATTACHMENT_*, OCR_*, DOCPROC_*)
+│   ├── attachments/
+│   │   ├── inspect.js         # Data URI parsing, magic-byte sniffing, SSRF/size guards, filename neutralization
+│   │   ├── docprocClient.js   # HTTP client for the optional stateless Python docproc sidecar
+│   │   ├── ocr.js             # Local fallback Tesseract.js worker (spa+eng) with word bounding boxes
+│   │   ├── visualRedact.js    # EXIF rotation normalization, text + FACE/QR/SIGNATURE SVG boxes, metadata strip
+│   │   ├── processor.js       # Fail-closed attachment dispatcher + redacted-only session cache
+│   │   └── extractors/
+│   │       ├── pdf.js         # Local fallback PDF extractor/renderer (pdfjs-dist + @napi-rs/canvas)
+│   │       └── office.js      # DOCX (mammoth), XLSX (exceljs), and strict UTF-8 plain text/CSV/JSON/XML
 │   ├── detectors/
-│   │   ├── es.js              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL
+│   │   ├── es.js              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL (+ OCR-tolerant mode)
 │   │   └── ner.js             # Layer 2: Local ONNX NER via @huggingface/transformers
 │   ├── engine/
 │   │   └── anonymizer.js      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
@@ -65,14 +83,19 @@ loky-proxy/
 │   │   └── redis.js           # Session vault (ioredis with TTL or in-memory Map fallback)
 │   └── stream/
 │       └── reidentify.js      # UTF-8-safe SSE transform stream with per-choice prefix buffer
-├── test/                      # Automated suites using node:test (43 tests)
+├── docproc/                   # Optional stateless Python sidecar (RapidOCR + pypdfium2 + faces/QR/signatures)
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   └── app/                   # main.py, detectors.py, pdf_utils.py
+├── test/                      # Automated suites using node:test (68 tests)
 ├── docs/
 │   ├── ARCHITECTURE.md        # Technical deep-dive into the hybrid pipeline & SSE buffering
 │   ├── DEPLOYMENT_DOKPLOY.md  # Step-by-step VPS deployment guide using Dokploy & OpenWebUI
 │   └── PHASE_3_FINETUNING.md  # Technical blueprint for Spanish NER fine-tuning, ONNX export & OCR
 ├── SECURITY.md                # Security guarantees, threat model & GDPR checklist
 ├── LICENSE                    # Non-commercial, local, individual-use-only license
-├── docker-compose.dokploy.yml # Ready-to-deploy multi-user stack (OpenWebUI + LokyProxy + Redis)
+├── docker-compose.api.yml     # Dedicated API-only stack (LokyProxy + docproc + Redis)
+├── docker-compose.dokploy.yml # All-in-one stack (OpenWebUI + LokyProxy + docproc + Redis)
 ├── docker-compose.local.yml   # Local override exposing 127.0.0.1:8080 and 127.0.0.1:3000
 ├── .env.example
 ├── .dockerignore
@@ -117,11 +140,11 @@ REDIS_URL=
 SESSION_TTL_SECONDS=3600
 NER_ENABLED=true
 NER_MIN_SCORE=0.70
-BLOCK_BINARY_ATTACHMENTS=true
+ATTACHMENTS_MODE=anonymize
 DEBUG_LOG_REDACTED=true
 ```
 
-> Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
+> Only `PROXY_AUTH_TOKEN` and `UPSTREAM_API_KEY` are required — all attachment and OCR options already ship with ready-to-use defaults (`visual_redact` for images, `extract_text` + OCR fallback for PDFs). Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
 
 ### Automated Tests
 
@@ -129,13 +152,16 @@ DEBUG_LOG_REDACTED=true
 yarn test
 ```
 
-### Full Local Stack with OpenWebUI (Docker Compose)
+### Full Local Stack with Docker Compose
 
-To run **Redis + LokyProxy + OpenWebUI** locally with Docker Desktop running, add `REDIS_PASSWORD` and `WEBUI_SECRET_KEY` (generated via `openssl rand -hex 32`) to your `.env` and start the merged compose stack:
-
-```bash
-docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --build
-```
+- **Dedicated API-only stack (`redis` + `docproc` + `lokyproxy`):**
+  ```bash
+  docker compose -f docker-compose.api.yml up --build
+  ```
+- **All-in-one stack (`redis` + `docproc` + `lokyproxy` + `open-webui`):** add `REDIS_PASSWORD` and `WEBUI_SECRET_KEY` (generated via `openssl rand -hex 32`) to your `.env` and run:
+  ```bash
+  docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --build
+  ```
 
 - **OpenWebUI:** `http://localhost:8080` *(first registered user becomes Admin)*
 - **LokyProxy health:** `http://localhost:3000/health`
@@ -147,6 +173,8 @@ docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --bu
 ---
 
 ## Environment Variables
+
+Only `PROXY_AUTH_TOKEN` and `UPSTREAM_API_KEY` are required. The attachment, OCR, and limit variables below are optional server-wide defaults — you do **not** need to configure them per prompt.
 
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -167,8 +195,76 @@ docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --bu
 | `NER_ALLOWLIST` | No | — | Comma-separated terms that must never be redacted |
 | `NER_WARMUP` | No | `true` | Preload the NER model in the background on server start |
 | `NER_FAIL_OPEN` | No | `false` | `false` = return `503` if NER fails (GDPR-safe); `true` = fall back to Layer 1 only |
-| `BLOCK_BINARY_ATTACHMENTS` | No | `true` | Reject requests with binary/image parts (`image_url`, `file`, `input_audio`, `attachments`) with HTTP `400` to prevent leaks without OCR |
+| `MAX_BODY_MB` | No | `25` | Maximum HTTP JSON request body size in MB (for base64 attachments) |
+| `ATTACHMENTS_MODE` | No | `anonymize` | `anonymize` (local redaction/extraction), `block` (`400`), or `passthrough` |
+| `ATTACHMENT_IMAGE_MODE` | No | `visual_redact` | `visual_redact` (draw opaque placeholder boxes & strip EXIF), `extract_text` (OCR transcript), or `block` |
+| `ATTACHMENT_PDF_MODE` | No | `extract_text` | `extract_text` (digital + OCR fallback for scanned/hybrid pages), `visual_images` (redacted page images), or `block` |
+| `ATTACHMENT_MAX_MB` | No | `10` | Maximum decoded attachment size in MB |
+| `ATTACHMENT_MAX_PAGES` | No | `30` | Maximum PDF pages allowed per file |
+| `ATTACHMENT_MAX_COUNT` | No | `10` | Maximum attachments allowed per request |
+| `ATTACHMENT_IMAGE_APPEND_PLACEHOLDER_NOTE` | No | `true` | Append a short companion note listing placeholders drawn on a redacted image |
+| `ATTACHMENT_ALLOW_REMOTE_URLS` | No | `false` | Remote `http(s)://` URLs are rejected (`400`) to prevent SSRF and unredacted leaks |
+| `OCR_ENABLED` | No | `true` *(or `false` if `DOCPROC_URL` is set)* | Enable local Tesseract.js OCR fallback inside Node.js |
+| `OCR_LANGUAGES` | No | `spa,eng` | Comma-separated Tesseract language codes |
+| `OCR_CACHE_DIR` | No | `.cache/ocr` | Persistent cache directory for OCR `.traineddata` files |
+| `OCR_WARMUP` | No | `false` | Preload the local OCR worker in the background on server start |
+| `DOCPROC_URL` | No | — | Optional internal URL of the Python `docproc` sidecar (e.g. `http://docproc:8000`) |
+| `DOCPROC_AUTH_TOKEN` | No | — | Optional shared Bearer token between `lokyproxy` and `docproc` |
+| `DOCPROC_TIMEOUT_MS` | No | `60000` | Timeout in ms for requests to `docproc` |
+| `DOCPROC_DETECT_FACES` | No | `true` | Redact detected faces (`[FACE_n]`) when `docproc` is active |
+| `DOCPROC_DETECT_QR` | No | `true` | Redact detected QR codes and barcodes (`[QR_n]`) when `docproc` is active |
+| `DOCPROC_DETECT_SIGNATURES` | No | `true` | Redact detected handwritten signatures (`[SIGNATURE_n]`) when `docproc` is active |
+| `DOCPROC_MAX_CONCURRENCY` | No | `2` | Max concurrent OCR/PDF jobs inside `docproc` |
+| `BLOCK_BINARY_ATTACHMENTS` | No | — | Legacy alias (only applied when `ATTACHMENTS_MODE` is unset): `true` → `block`, `false` → `passthrough` |
 | `DEBUG_LOG_REDACTED` | No | `false` | When `true`, logs the already-pseudonymized outbound messages (never raw PII) |
+
+---
+
+## How to Use LokyProxy
+
+### 1. Automatic Behavior by Content Type (Zero Config)
+
+With default settings (`ATTACHMENTS_MODE=anonymize`), LokyProxy automatically picks the right privacy pipeline based on what arrives in each message — running locally in Node.js during `yarn dev`, or delegating heavy PDF/vision jobs to the stateless Python **`docproc`** sidecar when `DOCPROC_URL` is set (which also masks **faces `[FACE_n]`**, **QR/barcodes `[QR_n]`**, and **handwritten signatures `[SIGNATURE_n]`**):
+
+| What you send | Default behavior | Optional override header |
+| :--- | :--- | :--- |
+| Plain text (`content: "..."`) | Pseudonymized via Layer 1 (regex + checksums) + Layer 2 (ONNX NER) | — |
+| Image (`image_url` / `input_image`, base64) | Local OCR → opaque `#000000` boxes labeled `[PLACEHOLDER]` drawn over PII → EXIF/GPS/XMP stripped → **redacted image forwarded** to vision LLM (+ short placeholder note) | `X-Loky-Image-Mode: extract_text \| block` |
+| PDF (`file` / `input_file`, base64) | Digital text extraction per page + automatic OCR on scanned/hybrid pages → anonymized text forwarded (original filename neutralized) | `X-Loky-Pdf-Mode: visual_images \| block` |
+| DOCX / XLSX / CSV / TXT / JSON / XML | Extracted in RAM → anonymized text forwarded (original filename neutralized) | — |
+| `input_audio`, remote `https://` URLs, encrypted PDFs, unknown binaries | Rejected *fail-closed* (`400` / `422`) to prevent unredacted leaks | — |
+
+> **Using OpenWebUI:** For PDF/DOCX/XLSX uploads, OpenWebUI usually extracts text in its own backend before calling LokyProxy, so LokyProxy receives plain text and pseudonymizes it. Uploaded **images** are sent as base64 `image_url` parts and automatically go through LokyProxy's visual redaction.
+
+### 2. Drop-in OpenAI SDK Example
+
+Point any OpenAI-compatible SDK to LokyProxy using `PROXY_AUTH_TOKEN` as the API key:
+
+```js
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'http://localhost:3000/v1',
+  apiKey: process.env.PROXY_AUTH_TOKEN,
+});
+
+const stream = await client.chat.completions.create({
+  model: 'gemini-3.5-flash-lite',
+  stream: true,
+  messages: [{ role: 'user', content: 'Resume el caso de María García, DNI 12345678Z.' }],
+}, {
+  headers: { 'X-Session-Id': 'case-001' },
+});
+```
+
+### 3. Per-Request Override Headers
+
+Override the server's default image or PDF handling on individual requests without redeploying:
+
+- `X-Loky-Image-Mode`: `visual_redact` | `extract_text` | `block`
+- `X-Loky-Pdf-Mode`: `extract_text` | `visual_images` | `block`
+
+Invalid values return `400 invalid_header_override`. Override headers **cannot weaken** a server-level `block` policy (`ATTACHMENTS_MODE=block`, `ATTACHMENT_IMAGE_MODE=block`, or `ATTACHMENT_PDF_MODE=block`) and are **never forwarded** to the upstream LLM.
 
 ---
 
@@ -181,7 +277,26 @@ Designed for Docker, Dokploy, and Traefik health checks.
 {
   "status": "ok",
   "store": "redis",
-  "blockBinaryAttachments": true,
+  "blockBinaryAttachments": false,
+  "attachments": {
+    "mode": "anonymize",
+    "engine": "local",
+    "imageMode": "visual_redact",
+    "pdfMode": "extract_text",
+    "maxFileSizeBytes": 10485760,
+    "maxPages": 30,
+    "allowRemoteUrls": false,
+    "docproc": {
+      "enabled": false
+    },
+    "ocr": {
+      "enabled": true,
+      "ready": false,
+      "loading": false,
+      "languages": ["spa", "eng"],
+      "error": null
+    }
+  },
   "ner": {
     "enabled": true,
     "ready": true,
@@ -198,8 +313,9 @@ Designed for Docker, Dokploy, and Traefik health checks.
 Passthrough to `${UPSTREAM_API_URL}/models` for desktop/web clients (Jan, LibreChat, OpenWebUI) that fetch available models.
 
 ### `POST /v1/chat/completions` *(authenticated)*
-Main OpenAI-compatible endpoint. Supports multi-user isolation via `X-Tenant-Id`, `X-OpenWebUI-User-Id`, or `X-User-Id`, and conversation isolation via `X-Session-Id` or `X-OpenWebUI-Chat-Id` (when omitted, a tenant-scoped SHA-256 hash of the initial turn is derived without storing PII in the key). Client identity headers are never forwarded to the upstream LLM.
+Main OpenAI-compatible endpoint. Supports multi-user isolation via `X-Tenant-Id`, `X-OpenWebUI-User-Id`, or `X-User-Id`, and conversation isolation via `X-Session-Id` or `X-OpenWebUI-Chat-Id` (when omitted, a tenant-scoped SHA-256 hash of the initial turn is derived without storing PII in the key). Optional per-request attachment mode overrides are supported via `X-Loky-Image-Mode` and `X-Loky-Pdf-Mode` (see [Per-Request Override Headers](#3-per-request-override-headers)). Client identity and override headers are never forwarded to the upstream LLM.
 
+#### Example A — Text with SSE Streaming
 ```bash
 curl -N http://localhost:3000/v1/chat/completions \
   -H "Authorization: Bearer test-local-123" \
@@ -215,6 +331,50 @@ curl -N http://localhost:3000/v1/chat/completions \
       }
     ]
   }'
+```
+
+#### Example B — Image (Visual Redaction by Default)
+```bash
+IMG_B64=$(base64 -i factura.png | tr -d '\n')
+
+curl http://localhost:3000/v1/chat/completions \
+  -H "Authorization: Bearer test-local-123" \
+  -H "Content-Type: application/json" \
+  -H "X-Session-Id: case-img-001" \
+  -d "{
+    \"model\": \"gpt-4o-mini\",
+    \"messages\": [{
+      \"role\": \"user\",
+      \"content\": [
+        { \"type\": \"text\", \"text\": \"Resume los importes de esta factura.\" },
+        { \"type\": \"image_url\", \"image_url\": { \"url\": \"data:image/png;base64,${IMG_B64}\" } }
+      ]
+    }]
+  }"
+```
+*(Add `-H "X-Loky-Image-Mode: extract_text"` to send only the anonymized OCR transcript instead of the redacted image.)*
+
+#### Example C — PDF (Anonymized Text by Default, or Redacted Page Images)
+```bash
+PDF_B64=$(base64 -i contrato.pdf | tr -d '\n')
+
+# Default: extracts digital text + OCR fallback for scanned/hybrid pages
+curl http://localhost:3000/v1/chat/completions \
+  -H "Authorization: Bearer test-local-123" \
+  -H "Content-Type: application/json" \
+  -H "X-Session-Id: case-pdf-001" \
+  -d "{
+    \"model\": \"gpt-4o-mini\",
+    \"messages\": [{
+      \"role\": \"user\",
+      \"content\": [
+        { \"type\": \"text\", \"text\": \"Resume las cláusulas principales.\" },
+        { \"type\": \"file\", \"file\": { \"filename\": \"contrato.pdf\", \"file_data\": \"data:application/pdf;base64,${PDF_B64}\" } }
+      ]
+    }]
+  }"
+
+# Optional: add -H "X-Loky-Pdf-Mode: visual_images" to render and visually redact every page as an image
 ```
 
 ---

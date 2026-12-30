@@ -4,6 +4,47 @@ const TRUTHY_VALUES = new Set(['true', '1', 'yes']);
 const FALSY_VALUES = new Set(['false', '0', 'no']);
 const ALLOWED_NER_DTYPES = new Set(['q8', 'fp32', 'fp16', 'q4', 'auto']);
 const ALLOWED_NER_ENTITIES = new Set(['PERSON', 'ORG', 'LOC', 'ADDRESS']);
+const ALLOWED_ATTACHMENT_MODES = new Set(['anonymize', 'block', 'passthrough']);
+const ALLOWED_IMAGE_MODES = new Set(['visual_redact', 'extract_text', 'block']);
+const ALLOWED_PDF_MODES = new Set(['extract_text', 'visual_images', 'block']);
+const OCR_LANG_REGEX = /^[a-z]{3}(?:_[a-z]+)?$/;
+
+function parseEnum(raw, name, allowedSet, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (!allowedSet.has(normalized)) {
+    throw new Error(
+      `Invalid ${name} "${raw}": allowed values are ${Array.from(allowedSet).join(', ')}`,
+    );
+  }
+  return normalized;
+}
+
+function parseOcrLanguages(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return ['spa', 'eng'];
+  }
+  const items = String(raw)
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (items.length === 0) {
+    return ['spa', 'eng'];
+  }
+
+  for (const item of items) {
+    if (!OCR_LANG_REGEX.test(item)) {
+      throw new Error(
+        `Invalid OCR_LANGUAGES entry "${item}": expected 3-letter Tesseract language code (e.g. spa, eng)`,
+      );
+    }
+  }
+
+  return Array.from(new Set(items));
+}
 
 function parsePositiveInt(raw, name, fallback, { max } = {}) {
   const valueStr = raw === undefined || raw === null || String(raw).trim() === ''
@@ -107,7 +148,69 @@ export function loadConfig(env = process.env) {
   const redisUrl = String(env.REDIS_URL || '').trim() || null;
   const sessionTtlSeconds = parsePositiveInt(env.SESSION_TTL_SECONDS, 'SESSION_TTL_SECONDS', 3600);
   const debugLogRedacted = parseBoolean(env.DEBUG_LOG_REDACTED, false);
-  const blockBinaryAttachments = parseBoolean(env.BLOCK_BINARY_ATTACHMENTS, true);
+  const maxBodyBytes = parsePositiveInt(env.MAX_BODY_MB, 'MAX_BODY_MB', 25, { max: 100 }) * 1024 * 1024;
+
+  const hasExplicitAttachmentsMode = env.ATTACHMENTS_MODE !== undefined
+    && env.ATTACHMENTS_MODE !== null
+    && String(env.ATTACHMENTS_MODE).trim() !== '';
+  const hasExplicitBlockBinary = env.BLOCK_BINARY_ATTACHMENTS !== undefined
+    && env.BLOCK_BINARY_ATTACHMENTS !== null
+    && String(env.BLOCK_BINARY_ATTACHMENTS).trim() !== '';
+
+  let attachmentsMode = 'anonymize';
+  if (hasExplicitAttachmentsMode) {
+    attachmentsMode = parseEnum(env.ATTACHMENTS_MODE, 'ATTACHMENTS_MODE', ALLOWED_ATTACHMENT_MODES, 'anonymize');
+  } else if (hasExplicitBlockBinary) {
+    attachmentsMode = parseBoolean(env.BLOCK_BINARY_ATTACHMENTS, true) ? 'block' : 'passthrough';
+  }
+
+  const attachments = {
+    mode: attachmentsMode,
+    imageMode: parseEnum(env.ATTACHMENT_IMAGE_MODE, 'ATTACHMENT_IMAGE_MODE', ALLOWED_IMAGE_MODES, 'visual_redact'),
+    pdfMode: parseEnum(env.ATTACHMENT_PDF_MODE, 'ATTACHMENT_PDF_MODE', ALLOWED_PDF_MODES, 'extract_text'),
+    maxFileSizeBytes: parsePositiveInt(env.ATTACHMENT_MAX_MB, 'ATTACHMENT_MAX_MB', 10, { max: 50 }) * 1024 * 1024,
+    maxPages: parsePositiveInt(env.ATTACHMENT_MAX_PAGES, 'ATTACHMENT_MAX_PAGES', 30, { max: 200 }),
+    maxAttachmentsPerRequest: parsePositiveInt(env.ATTACHMENT_MAX_COUNT, 'ATTACHMENT_MAX_COUNT', 10, { max: 50 }),
+    allowRemoteUrls: parseBoolean(env.ATTACHMENT_ALLOW_REMOTE_URLS, false),
+    appendPlaceholderNote: parseBoolean(env.ATTACHMENT_IMAGE_APPEND_PLACEHOLDER_NOTE, true),
+    failOpen: parseBoolean(env.ATTACHMENT_FAIL_OPEN, false),
+    maxImageDimension: parsePositiveInt(env.ATTACHMENT_MAX_IMAGE_DIM, 'ATTACHMENT_MAX_IMAGE_DIM', 4096, { max: 8192 }),
+    cacheMaxBytes: parsePositiveInt(env.ATTACHMENT_CACHE_MAX_KB, 'ATTACHMENT_CACHE_MAX_KB', 4096, { max: 65536 }) * 1024,
+  };
+
+  const blockBinaryAttachments = attachments.mode === 'block';
+
+  const rawDocprocUrl = String(env.DOCPROC_URL || '').trim();
+  const docprocUrl = rawDocprocUrl ? rawDocprocUrl.replace(/\/+$/, '') : null;
+  if (docprocUrl) {
+    try {
+      const parsedDocprocUrl = new URL(docprocUrl);
+      if (parsedDocprocUrl.protocol !== 'http:' && parsedDocprocUrl.protocol !== 'https:') {
+        throw new Error('Protocol must be http: or https:');
+      }
+    } catch (err) {
+      throw new Error(`Invalid DOCPROC_URL "${rawDocprocUrl}": ${err.message}`);
+    }
+  }
+
+  const docproc = {
+    url: docprocUrl,
+    authToken: String(env.DOCPROC_AUTH_TOKEN || '').trim() || null,
+    timeoutMs: parsePositiveInt(env.DOCPROC_TIMEOUT_MS, 'DOCPROC_TIMEOUT_MS', 60000, { max: 300000 }),
+    detectFaces: parseBoolean(env.DOCPROC_DETECT_FACES, true),
+    detectQr: parseBoolean(env.DOCPROC_DETECT_QR, true),
+    detectSignatures: parseBoolean(env.DOCPROC_DETECT_SIGNATURES, true),
+  };
+
+  const hasExplicitOcrEnabled = env.OCR_ENABLED !== undefined
+    && env.OCR_ENABLED !== null
+    && String(env.OCR_ENABLED).trim() !== '';
+  const ocr = {
+    enabled: hasExplicitOcrEnabled ? parseBoolean(env.OCR_ENABLED, true) : !docproc.url,
+    languages: parseOcrLanguages(env.OCR_LANGUAGES),
+    cacheDir: path.resolve(String(env.OCR_CACHE_DIR || '').trim() || '.cache/ocr'),
+    warmup: parseBoolean(env.OCR_WARMUP, false),
+  };
 
   const nerDtype = String(env.NER_DTYPE || '').trim().toLowerCase() || 'q8';
   if (!ALLOWED_NER_DTYPES.has(nerDtype)) {
@@ -138,7 +241,11 @@ export function loadConfig(env = process.env) {
     redisUrl,
     sessionTtlSeconds,
     debugLogRedacted,
+    maxBodyBytes,
     blockBinaryAttachments,
+    attachments,
+    docproc,
+    ocr,
     ner,
   };
 }

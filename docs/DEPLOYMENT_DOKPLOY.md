@@ -1,147 +1,116 @@
 # Deploying on Dokploy (European VPS)
 
-This guide covers self-hosting **LokyProxy** on a VPS managed with **Dokploy** (Docker + Traefik + Let's Encrypt) and a **private ephemeral Redis** instance on the internal Docker network.
+This guide covers self-hosting **LokyProxy** on a VPS managed with **Dokploy** (Docker + Traefik + Let's Encrypt) with a **private ephemeral Redis** instance and the stateless **`docproc` Python vision/OCR sidecar** (`pypdfium2`, `RapidOCR`, faces/QR/signatures).
 
 > Note: Per [LICENSE](../LICENSE), self-hosting is permitted for **personal, individual, non-commercial use only** unless you hold a separate written commercial license.
 
-## 1. Infrastructure Requirements
+## 1. Infrastructure Requirements & Deployment Topologies
 
-- **European VPS** (recommended for GDPR data minimization): minimum **2 vCPU and 4 GB RAM** for the full OpenWebUI + LokyProxy + Redis stack (**2 GB RAM** minimum for standalone LokyProxy + Redis).
-- **Dokploy** with Traefik and Let's Encrypt enabled.
-- **Base image note:** the [Dockerfile](../Dockerfile) uses **`node:22-slim` (glibc)** instead of `alpine` (`musl`) because `onnxruntime-node` ships native binaries linked against `glibc`.
+| Topology | Compose File | Minimum VPS | Recommended VPS | What Runs |
+| :--- | :--- | :---: | :---: | :--- |
+| **Dedicated API VPS** *(Recommended)* | [`docker-compose.api.yml`](../docker-compose.api.yml) | **2 vCPU / 4 GB RAM** (+ 2 GB swap) | 4 vCPU / 4–8 GB RAM | `lokyproxy` + `docproc` + `redis` |
+| **All-in-One (+ OpenWebUI)** | [`docker-compose.dokploy.yml`](../docker-compose.dokploy.yml) | **2 vCPU / 4 GB RAM** (+ 2 GB swap) | **4 vCPU / 8 GB RAM** | `open-webui` + `lokyproxy` + `docproc` + `redis` |
+| **Local dev (no Docker/Python)** | `yarn dev` | — | — | Single Node.js process (`DOCPROC_URL` unset) |
+
+- **Base images:**
+  - `lokyproxy` ([Dockerfile](../Dockerfile)) uses **`node:22-slim` (glibc)** for `onnxruntime-node` and installs `fonts-dejavu-core` for SVG placeholder labels.
+  - `docproc` ([docproc/Dockerfile](../docproc/Dockerfile)) uses **`python:3.12-slim`** with permissive-licensed dependencies only (`Apache-2.0`/`MIT`/`BSD`, zero AGPL).
+- **Memory caps:** both compose files set explicit `mem_limit` values (`redis: 256m`, `docproc: 1g`, `lokyproxy: 1g`, `open-webui: 2g`) and cap `docproc` concurrency (`DOCPROC_MAX_CONCURRENCY=2`) so heavy PDFs cannot crash the proxy or VPS.
 
 ---
 
-## 2. Option 1 (Recommended): Full Multi-User Stack with OpenWebUI (`docker-compose.dokploy.yml`)
+## 2. Option A (Recommended): Dedicated API VPS (`docker-compose.api.yml`)
 
-Use [docker-compose.dokploy.yml](../docker-compose.dokploy.yml) to run **authentication, user roles, persistent conversation history, and document text extraction** inside **OpenWebUI** while keeping **LokyProxy** stateless and lightweight behind the internal Docker network.
+Run the privacy proxy API + `docproc` + `redis` on its own European VPS, and point OpenWebUI, LibreChat, or custom SDKs from the same or another VPS to `https://proxy.yourdomain.com/v1`.
 
 ```text
-User (browser)
-   │ HTTPS (chat.yourdomain.com)
+OpenWebUI / LibreChat / SDK (same or separate VPS)
+   │ HTTPS (proxy.yourdomain.com/v1 + Bearer PROXY_AUTH_TOKEN)
    ▼
-open-webui:8080   ← Multi-user auth, roles, chat history stored on your VPS,
-   │                local PDF/DOCX/XLSX text extraction
-   │ Internal Docker network (http://lokyproxy:3000/v1)
+lokyproxy:3000    ← Auth, Layer 1 + Layer 2 ONNX NER, Redis vault, SSE streaming
+   │ Internal Docker network (http://docproc:8000, mem_limit 1g)
    ▼
-lokyproxy:3000    ← Layer 1 + Layer 2 ONNX + user/chat isolation in Redis
-   │ HTTPS (identity headers stripped!)
+docproc:8000      ← Stateless Python: pypdfium2 + RapidOCR + FACE/QR/SIGNATURE
+   │ HTTPS (identity & override headers stripped!)
    ▼
 OpenAI / Gemini / Mistral
 ```
 
-### Step-by-Step in Dokploy Compose
-
-1. Create a new **Compose** service in Dokploy connected to this repository.
-2. Set *Compose Path* to **`./docker-compose.dokploy.yml`**.
-3. Generate secure secrets locally:
+1. Create a **Compose** service in Dokploy pointing to **`./docker-compose.api.yml`**.
+2. Generate secrets:
    ```bash
    openssl rand -hex 32   # PROXY_AUTH_TOKEN
    openssl rand -hex 32   # REDIS_PASSWORD
-   openssl rand -hex 32   # WEBUI_SECRET_KEY
+   openssl rand -hex 32   # DOCPROC_AUTH_TOKEN
    ```
-4. Configure these environment variables in Dokploy:
+3. Set environment variables in Dokploy:
    ```env
    PROXY_AUTH_TOKEN=<generated_secret>
    REDIS_PASSWORD=<generated_secret>
-   WEBUI_SECRET_KEY=<generated_secret>
-
+   DOCPROC_AUTH_TOKEN=<generated_secret>
    UPSTREAM_API_URL=https://generativelanguage.googleapis.com/v1beta/openai
    UPSTREAM_API_KEY=<your_provider_api_key>
-
    SESSION_TTL_SECONDS=3600
    NER_ENABLED=true
-   NER_MODEL=Xenova/bert-base-multilingual-cased-ner-hrl
-   NER_DTYPE=q8
-   NER_MIN_SCORE=0.70
-   NER_ENTITIES=PERSON,ORG,LOC
-   NER_ALLOWLIST=
-   NER_WARMUP=true
    NER_FAIL_OPEN=false
-   BLOCK_BINARY_ATTACHMENTS=true
-
-   OPENWEBUI_ENABLE_SIGNUP=true
-   OPENWEBUI_DEFAULT_USER_ROLE=pending
+   ATTACHMENTS_MODE=anonymize
+   ATTACHMENT_IMAGE_MODE=visual_redact
+   ATTACHMENT_PDF_MODE=extract_text
+   DOCPROC_MAX_CONCURRENCY=2
    ```
-5. Attach your HTTPS domain (e.g. `chat.yourdomain.com`) **only to `open-webui` port `8080`**.
-   - Keep `redis` and `lokyproxy` internal (only attach a domain to `lokyproxy:3000` if external SDKs/agents also call the API directly).
-6. Deploy and open `https://chat.yourdomain.com`:
-   - The **first registered account** automatically becomes Admin.
-   - Subsequent signups land in `pending` until approved by the Admin.
-7. **Why this stays privacy-safe:**
-   - OpenWebUI forwards `X-OpenWebUI-User-Id` and `X-OpenWebUI-Chat-Id` (`ENABLE_FORWARD_USER_INFO_HEADERS=true`), so LokyProxy isolates every user and every chat under `lokyproxy:<userId>:session:<chatId>` in Redis.
-   - LokyProxy strips **all** client identity headers (`X-OpenWebUI-User-Email`, `X-OpenWebUI-User-Name`, `X-OpenWebUI-User-Id`) before contacting the upstream LLM.
-   - Redis runs with `--save "" --appendonly no`, keeping placeholder vaults strictly in RAM with automatic TTL expiration.
+4. Attach your HTTPS domain (e.g. `proxy.yourdomain.com`) **only to `lokyproxy` port `3000`**. Keep `redis` and `docproc` strictly internal.
 
 ---
 
-## 3. Option 2: Standalone LokyProxy (API / Agents Only)
+## 3. Option B: Full Multi-User Stack with OpenWebUI (`docker-compose.dokploy.yml`)
 
-If you only need the OpenAI-compatible API endpoint for Vercel AI SDK, LangChain, or custom apps:
+Use [docker-compose.dokploy.yml](../docker-compose.dokploy.yml) to add OpenWebUI on the same VPS (`4 vCPU / 8 GB RAM` recommended).
 
-### Step 1: Create a Private Redis Service
-1. Inside your Dokploy project, create a **Redis** database service.
-2. **Do not expose port `6379` publicly.** Redis must only be reachable over the internal Docker network.
-3. Copy the internal connection string (e.g. `redis://default:<password>@<redis-service-name>:6379`).
-
-### Step 2: Create the LokyProxy Application
-1. Create a new Application connected to this Git repository.
-2. Set *Build Type* to **Dockerfile** (`./Dockerfile`).
-3. Set *Container Port* to **`3000`**.
-
-### Step 3: Mount a Persistent Volume for ONNX Weights
-To avoid re-downloading the ~180 MB model on every deploy:
-1. Under **Mounts / Volumes**, add a persistent volume:
-   - **Mount Path:** `/app/.cache/models`
-2. The `Dockerfile` pre-creates this directory owned by `node:node` before switching to `USER node`.
-
-### Step 4: Configure Production Environment Variables
-```env
-PORT=3000
-HOST=0.0.0.0
-NODE_ENV=production
-
-PROXY_AUTH_TOKEN=<token_generated_with_openssl>
-UPSTREAM_API_URL=https://api.openai.com/v1
-UPSTREAM_API_KEY=<your_real_provider_api_key>
-
-REDIS_URL=redis://default:<password>@<redis-service-name>:6379
-SESSION_TTL_SECONDS=3600
-
-NER_ENABLED=true
-NER_MODEL=Xenova/bert-base-multilingual-cased-ner-hrl
-NER_DTYPE=q8
-NER_MIN_SCORE=0.70
-NER_ENTITIES=PERSON,ORG,LOC
-NER_CACHE_DIR=/app/.cache/models
-NER_ALLOWLIST=
-NER_WARMUP=true
-NER_FAIL_OPEN=false
-
-BLOCK_BINARY_ATTACHMENTS=true
-DEBUG_LOG_REDACTED=false
-```
-
-### Step 5: Domain, HTTPS & Healthcheck
-1. Assign your domain (e.g. `proxy.yourdomain.com`) with **HTTPS (Let's Encrypt)** enabled.
-2. Configure **Healthcheck Path** to `/health` on port `3000`.
-   - Fastify binds immediately while `NER_WARMUP=true` loads the model in the background. Confirm `ner.ready` becomes `true` before routing sensitive traffic.
-3. LokyProxy sends `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no` so Traefik and upstream proxies do not buffer SSE chunks.
+1. Set *Compose Path* to **`./docker-compose.dokploy.yml`**.
+2. Provide the same env vars as Option A plus `WEBUI_SECRET_KEY=<generated_secret>`, `OPENWEBUI_ENABLE_SIGNUP=true`, and `OPENWEBUI_DEFAULT_USER_ROLE=pending`.
+3. Attach your HTTPS domain **only to `open-webui` port `8080`**. Keep `redis`, `docproc`, and `lokyproxy` internal.
+4. **Why this stays privacy-safe:**
+   - OpenWebUI forwards `X-OpenWebUI-User-Id` and `X-OpenWebUI-Chat-Id`, isolating every user/chat under `lokyproxy:<userId>:session:<chatId>`.
+   - LokyProxy strips all client identity and override headers before calling the upstream LLM.
+   - Redis runs with `--save "" --appendonly no` (in-RAM TTL only).
 
 ---
 
 ## 4. Post-Deploy Verification
 
-### Check Health, Redis & NER Status
 ```bash
 curl -sS https://proxy.yourdomain.com/health
 ```
-Expected response:
+When `docproc` is enabled, `attachments.engine` is `"docproc"` and `attachments.docproc.enabled` is `true`:
 ```json
 {
   "status": "ok",
   "store": "redis",
-  "blockBinaryAttachments": true,
+  "blockBinaryAttachments": false,
+  "attachments": {
+    "mode": "anonymize",
+    "engine": "docproc",
+    "imageMode": "visual_redact",
+    "pdfMode": "extract_text",
+    "maxFileSizeBytes": 10485760,
+    "maxPages": 30,
+    "allowRemoteUrls": false,
+    "docproc": {
+      "enabled": true,
+      "host": "docproc:8000",
+      "detectFaces": true,
+      "detectQr": true,
+      "detectSignatures": true,
+      "timeoutMs": 60000
+    },
+    "ocr": {
+      "enabled": false,
+      "ready": false,
+      "loading": false,
+      "languages": [],
+      "error": null
+    }
+  },
   "ner": {
     "enabled": true,
     "ready": true,
@@ -154,14 +123,10 @@ Expected response:
 }
 ```
 
-### Verify Bearer Auth Enforcement
+### Verify Bearer Auth & Smoke Test SSE
 ```bash
-curl -i -sS https://proxy.yourdomain.com/v1/models
-# Must return HTTP 401
-```
+curl -i -sS https://proxy.yourdomain.com/v1/models   # Must return HTTP 401
 
-### Smoke Test End-to-End SSE Streaming
-```bash
 curl -N https://proxy.yourdomain.com/v1/chat/completions \
   -H "Authorization: Bearer <PROXY_AUTH_TOKEN>" \
   -H "Content-Type: application/json" \
@@ -179,6 +144,6 @@ curl -N https://proxy.yourdomain.com/v1/chat/completions \
 ---
 
 ## 5. Operations & Updates
-- **First boot:** allow ~1–2 minutes for the initial ONNX model download into `/app/.cache/models`. Later redeploys reuse the cached weights in seconds.
-- **Graceful shutdown:** `src/server.js` handles `SIGINT` and `SIGTERM`, closing Fastify, `ioredis`, and `nerDetector.dispose()`.
-- **Swapping models (Phase 3):** update `NER_MODEL` in Dokploy and redeploy. Old model folders inside `/app/.cache/models` can be pruned manually whenever you want to reclaim disk space.
+- **Persistent volumes:** `lokyproxy-models` (`/app/.cache/models`) caches the ~180 MB ONNX NER weights, and `docproc-cache` (`/app/.cache/docproc`) caches YuNet face detector weights.
+- **Swap/safety net:** configure 2 GB of swap on the host Linux VPS to absorb occasional image builds in Dokploy.
+- **Graceful shutdown:** `src/server.js` handles `SIGINT`/`SIGTERM`, closing Fastify, `ocrEngine`, `nerDetector`, and `ioredis`.

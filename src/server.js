@@ -4,6 +4,10 @@ import { Readable, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import Fastify from 'fastify';
+import { createDocprocClient } from './attachments/docprocClient.js';
+import { AttachmentError } from './attachments/inspect.js';
+import { createOcrEngine } from './attachments/ocr.js';
+import { createAttachmentProcessor } from './attachments/processor.js';
 import { loadConfig } from './config.js';
 import { createNerDetector } from './detectors/ner.js';
 import {
@@ -16,6 +20,64 @@ import { createStore } from './store/redis.js';
 import { createSSEReidentifyStream } from './stream/reidentify.js';
 
 const SESSION_ID_SAFE_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
+const ALLOWED_IMAGE_MODE_OVERRIDES = new Set(['visual_redact', 'extract_text', 'block']);
+const ALLOWED_PDF_MODE_OVERRIDES = new Set(['extract_text', 'visual_images', 'block']);
+
+function readHeaderValue(raw) {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveAttachmentOverrides(request, attachmentsConfig) {
+  const imageMode = readHeaderValue(request.headers['x-loky-image-mode']);
+  const pdfMode = readHeaderValue(request.headers['x-loky-pdf-mode']);
+
+  if (!imageMode && !pdfMode) {
+    return null;
+  }
+
+  const overrides = {};
+
+  if (imageMode) {
+    if (!ALLOWED_IMAGE_MODE_OVERRIDES.has(imageMode)) {
+      throw new AttachmentError(
+        400,
+        'invalid_header_override',
+        'Invalid X-Loky-Image-Mode header: allowed values are visual_redact, extract_text, block',
+      );
+    }
+    if (attachmentsConfig.imageMode === 'block' && imageMode !== 'block') {
+      throw new AttachmentError(
+        400,
+        'invalid_header_override',
+        'X-Loky-Image-Mode cannot override server policy ATTACHMENT_IMAGE_MODE=block',
+      );
+    }
+    overrides.imageMode = imageMode;
+  }
+
+  if (pdfMode) {
+    if (!ALLOWED_PDF_MODE_OVERRIDES.has(pdfMode)) {
+      throw new AttachmentError(
+        400,
+        'invalid_header_override',
+        'Invalid X-Loky-Pdf-Mode header: allowed values are extract_text, visual_images, block',
+      );
+    }
+    if (attachmentsConfig.pdfMode === 'block' && pdfMode !== 'block') {
+      throw new AttachmentError(
+        400,
+        'invalid_header_override',
+        'X-Loky-Pdf-Mode cannot override server policy ATTACHMENT_PDF_MODE=block',
+      );
+    }
+    overrides.pdfMode = pdfMode;
+  }
+
+  return overrides;
+}
 
 function verifyBearerToken(authHeader, expectedToken) {
   if (typeof authHeader !== 'string') return false;
@@ -48,10 +110,20 @@ function extractSeedText(messages) {
     return target.content;
   }
   if (Array.isArray(target.content)) {
-    return target.content
-      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text)
-      .join('\n');
+    const pieces = [];
+    for (const part of target.content) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        pieces.push(part.text);
+      } else if (part && typeof part === 'object') {
+        const digest = crypto
+          .createHash('sha256')
+          .update(JSON.stringify(part))
+          .digest('hex')
+          .slice(0, 16);
+        pieces.push(`att:${digest}`);
+      }
+    }
+    return pieces.join('\n');
   }
 
   return JSON.stringify(target);
@@ -109,14 +181,39 @@ function resolveSessionId(request, tenantId) {
 }
 
 export function buildServer(config, deps = {}) {
+  const maxBodyBytes = config.maxBodyBytes ?? 25 * 1024 * 1024;
   const app = Fastify({
+    bodyLimit: maxBodyBytes,
     logger: deps.logger ?? {
       level: config.nodeEnv === 'production' ? 'info' : 'debug',
     },
   });
 
+  app.setErrorHandler((err, request, reply) => {
+    if (err?.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.code(413).send({
+        error: {
+          message: `Request body exceeds maximum allowed limit of ${Math.round(maxBodyBytes / (1024 * 1024))} MB`,
+          type: 'invalid_request_error',
+          code: 'payload_too_large',
+        },
+      });
+    }
+    request.log.error({ err: err.message, code: err.code }, 'Unhandled Fastify error');
+    const statusCode = Number.isInteger(err?.statusCode) && err.statusCode >= 400 ? err.statusCode : 500;
+    return reply.code(statusCode).send({
+      error: {
+        message: statusCode >= 500 ? 'Internal server error' : err.message,
+        type: statusCode >= 500 ? 'server_error' : 'invalid_request_error',
+      },
+    });
+  });
+
   const nerConfig = config.ner ?? { enabled: false };
-  const blockBinaryAttachments = config.blockBinaryAttachments ?? true;
+  const attachmentsConfig = config.attachments ?? {
+    mode: config.blockBinaryAttachments === false ? 'passthrough' : 'block',
+  };
+  const blockBinaryAttachments = attachmentsConfig.mode === 'block';
   const ownsStore = !deps.store;
   const store = deps.store ?? createStore({
     redisUrl: config.redisUrl,
@@ -131,11 +228,38 @@ export function buildServer(config, deps = {}) {
 
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
 
+  const docprocClient = deps.docprocClient ?? createDocprocClient(config.docproc, {
+    fetchImpl,
+    logger: app.log,
+  });
+
+  const ownsOcr = !deps.ocrEngine;
+  const ocrConfig = config.ocr ?? {
+    enabled: attachmentsConfig.mode === 'anonymize' && !docprocClient.enabled,
+    warmup: false,
+  };
+  const ocrEngine = deps.ocrEngine ?? createOcrEngine(ocrConfig, {
+    logger: app.log,
+  });
+
+  const attachmentProcessor = deps.attachmentProcessor ?? createAttachmentProcessor(attachmentsConfig, {
+    ocrEngine,
+    docprocClient,
+    store,
+    logger: app.log,
+  });
+
   if (ownsNer && nerDetector.enabled && nerConfig.warmup !== false) {
     nerDetector.warmup();
   }
+  if (ownsOcr && ocrEngine.enabled && ocrConfig.warmup === true) {
+    ocrEngine.warmup();
+  }
 
   app.addHook('onClose', async () => {
+    if (ownsOcr) {
+      await ocrEngine.close();
+    }
     if (ownsNer) {
       await nerDetector.close();
     }
@@ -148,6 +272,7 @@ export function buildServer(config, deps = {}) {
     status: 'ok',
     store: store.type,
     blockBinaryAttachments,
+    attachments: attachmentProcessor.getStatus(),
     ner: nerDetector.getStatus(),
     uptime: Math.floor(process.uptime()),
   }));
@@ -212,20 +337,83 @@ export function buildServer(config, deps = {}) {
     const tenantId = resolveTenantId(request);
     const sessionId = resolveSessionId(request, tenantId);
     const mapping = (await store.getMapping(sessionId, tenantId)) || createEmptyMapping();
+    const activeAttachmentProcessor = attachmentsConfig.mode === 'anonymize' ? attachmentProcessor : null;
+
+    let attachmentOverrides = null;
+    if (activeAttachmentProcessor) {
+      try {
+        attachmentOverrides = resolveAttachmentOverrides(request, attachmentsConfig);
+      } catch (err) {
+        if (err instanceof AttachmentError) {
+          request.log.warn(
+            { tenantId, sessionId, code: err.code, statusCode: err.statusCode },
+            'Invalid attachment override header',
+          );
+          return reply.code(err.statusCode).send({
+            error: {
+              message: err.message,
+              type: 'invalid_request_error',
+              code: err.code,
+            },
+          });
+        }
+        throw err;
+      }
+    }
 
     let redactedBody;
     let stats;
     try {
-      ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, { nerDetector }));
+      ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, {
+        nerDetector,
+        attachmentProcessor: activeAttachmentProcessor,
+        attachmentOverrides,
+        tenantId,
+        sessionId,
+      }));
     } catch (err) {
+      if (err instanceof AttachmentError) {
+        request.log.warn(
+          { tenantId, sessionId, code: err.code, statusCode: err.statusCode },
+          'Attachment processing rejected request',
+        );
+        return reply.code(err.statusCode).send({
+          error: {
+            message: err.message,
+            type: err.statusCode >= 500 ? 'privacy_engine_error' : 'invalid_request_error',
+            code: err.code,
+          },
+        });
+      }
       if (nerConfig.failOpen) {
         request.log.warn(
           { tenantId, sessionId, err: err.message },
           'NER detector failed; falling back to Layer 1 regex due to NER_FAIL_OPEN=true',
         );
-        ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, {
-          nerDetector: null,
-        }));
+        try {
+          ({ body: redactedBody, stats } = await anonymizeChatRequest(body, mapping, {
+            nerDetector: null,
+            attachmentProcessor: activeAttachmentProcessor,
+            attachmentOverrides,
+            tenantId,
+            sessionId,
+          }));
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof AttachmentError) {
+            request.log.warn(
+              { tenantId, sessionId, code: fallbackErr.code, statusCode: fallbackErr.statusCode },
+              'Attachment processing rejected request',
+            );
+            return reply.code(fallbackErr.statusCode).send({
+              error: {
+                message: fallbackErr.message,
+                type: fallbackErr.statusCode >= 500 ? 'privacy_engine_error' : 'invalid_request_error',
+                code: fallbackErr.code,
+              },
+            });
+          }
+          throw fallbackErr;
+        }
       } else {
         request.log.error({ tenantId, sessionId, err: err.message }, 'NER privacy engine failed');
         return reply.code(503).send({

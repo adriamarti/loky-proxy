@@ -1,12 +1,13 @@
-# Full multi-user stack for Dokploy: OpenWebUI + LokyProxy + ephemeral private Redis
+# Full multi-user stack for Dokploy: OpenWebUI + LokyProxy + docproc (Python vision/OCR) + ephemeral private Redis
 # Note: Only attach a public Dokploy domain (HTTPS via Traefik) to `open-webui:8080`.
-# Keep `redis` and `lokyproxy` internal (optionally attach a domain to `lokyproxy:3000`
+# Keep `redis`, `docproc`, and `lokyproxy` internal (optionally attach a domain to `lokyproxy:3000`
 # only if external API clients/SDKs also need direct access).
 
 services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: 256m
     # Ephemeral in-RAM session vault: disable RDB snapshots and AOF persistence for GDPR hygiene
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--save", "", "--appendonly", "no"]
     healthcheck:
@@ -19,11 +20,30 @@ services:
     networks:
       - internal
 
+  docproc:
+    build: ./docproc
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      MAX_CONCURRENCY: ${DOCPROC_MAX_CONCURRENCY:-2}
+      DOCPROC_AUTH_TOKEN: ${DOCPROC_AUTH_TOKEN:-}
+      DOCPROC_CACHE_DIR: /app/.cache/docproc
+      DOCPROC_WARMUP: ${DOCPROC_WARMUP:-true}
+    volumes:
+      - docproc-cache:/app/.cache/docproc
+    expose:
+      - "8000"
+    networks:
+      - internal
+
   lokyproxy:
     build: .
     restart: unless-stopped
+    mem_limit: 1g
     depends_on:
       redis:
+        condition: service_healthy
+      docproc:
         condition: service_healthy
     environment:
       PORT: "3000"
@@ -43,7 +63,22 @@ services:
       NER_ALLOWLIST: ${NER_ALLOWLIST:-}
       NER_WARMUP: ${NER_WARMUP:-true}
       NER_FAIL_OPEN: ${NER_FAIL_OPEN:-false}
-      BLOCK_BINARY_ATTACHMENTS: ${BLOCK_BINARY_ATTACHMENTS:-true}
+      MAX_BODY_MB: ${MAX_BODY_MB:-25}
+      ATTACHMENTS_MODE: ${ATTACHMENTS_MODE:-anonymize}
+      ATTACHMENT_IMAGE_MODE: ${ATTACHMENT_IMAGE_MODE:-visual_redact}
+      ATTACHMENT_PDF_MODE: ${ATTACHMENT_PDF_MODE:-extract_text}
+      ATTACHMENT_MAX_MB: ${ATTACHMENT_MAX_MB:-10}
+      ATTACHMENT_MAX_PAGES: ${ATTACHMENT_MAX_PAGES:-30}
+      ATTACHMENT_MAX_COUNT: ${ATTACHMENT_MAX_COUNT:-10}
+      ATTACHMENT_IMAGE_APPEND_PLACEHOLDER_NOTE: ${ATTACHMENT_IMAGE_APPEND_PLACEHOLDER_NOTE:-true}
+      ATTACHMENT_ALLOW_REMOTE_URLS: ${ATTACHMENT_ALLOW_REMOTE_URLS:-false}
+      DOCPROC_URL: http://docproc:8000
+      DOCPROC_AUTH_TOKEN: ${DOCPROC_AUTH_TOKEN:-}
+      DOCPROC_TIMEOUT_MS: ${DOCPROC_TIMEOUT_MS:-60000}
+      DOCPROC_DETECT_FACES: ${DOCPROC_DETECT_FACES:-true}
+      DOCPROC_DETECT_QR: ${DOCPROC_DETECT_QR:-true}
+      DOCPROC_DETECT_SIGNATURES: ${DOCPROC_DETECT_SIGNATURES:-true}
+      OCR_ENABLED: "false"
       DEBUG_LOG_REDACTED: "false"
     volumes:
       - lokyproxy-models:/app/.cache/models
@@ -55,6 +90,7 @@ services:
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     restart: unless-stopped
+    mem_limit: 2g
     depends_on:
       lokyproxy:
         condition: service_healthy
@@ -76,6 +112,7 @@ services:
 
 volumes:
   lokyproxy-models:
+  docproc-cache:
   open-webui-data:
 
 networks:

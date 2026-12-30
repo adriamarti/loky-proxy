@@ -90,7 +90,9 @@ export function findBinaryAttachments(body) {
         if (!part || typeof part !== 'object') continue;
         const isBinary = part.type !== 'text'
           || part.image_url !== undefined
+          || part.input_image !== undefined
           || part.file !== undefined
+          || part.input_file !== undefined
           || part.input_audio !== undefined;
         if (isBinary) {
           found.add(String(part.type || 'binary_part'));
@@ -130,10 +132,11 @@ export function mergeHybridMatches(layer1Matches, layer2Matches) {
 
 function applyMatches(text, matches, mapping) {
   if (matches.length === 0) {
-    return { text, counts: {}, total: 0 };
+    return { text, counts: {}, total: 0, appliedMatches: [] };
   }
 
   const counts = {};
+  const appliedMatches = [];
   let total = 0;
   let result = '';
   let cursor = 0;
@@ -155,10 +158,18 @@ function applyMatches(text, matches, mapping) {
 
     counts[match.type] = (counts[match.type] || 0) + 1;
     total += 1;
+    appliedMatches.push({
+      type: match.type,
+      raw: match.raw,
+      canonical: match.canonical,
+      placeholder,
+      start: match.start,
+      end: match.end,
+    });
   }
 
   result += text.slice(cursor);
-  return { text: result, counts, total };
+  return { text: result, counts, total, appliedMatches };
 }
 
 export function anonymizeText(text, mapping) {
@@ -167,30 +178,48 @@ export function anonymizeText(text, mapping) {
   }
 
   const matches = detectSpanishPII(text);
-  return applyMatches(text, matches, mapping);
+  const { text: redacted, counts, total } = applyMatches(text, matches, mapping);
+  return { text: redacted, counts, total };
 }
 
-export async function anonymizeTextAsync(text, mapping, { nerDetector } = {}) {
+export async function anonymizeTextAsync(
+  text,
+  mapping,
+  { nerDetector, ocrMode = false, returnMatches = false } = {},
+) {
   if (typeof text !== 'string' || text.length === 0) {
-    return { text, counts: {}, total: 0 };
+    return returnMatches
+      ? { text, counts: {}, total: 0, appliedMatches: [] }
+      : { text, counts: {}, total: 0 };
   }
 
-  const layer1Matches = detectSpanishPII(text);
+  const layer1Matches = detectSpanishPII(text, { ocrMode });
   const knownMatches = detectKnownSessionEntities(text, mapping);
   const deterministicMatches = mergeHybridMatches(layer1Matches, knownMatches);
 
+  let applied;
   if (!nerDetector?.enabled) {
-    return applyMatches(text, deterministicMatches, mapping);
+    applied = applyMatches(text, deterministicMatches, mapping);
+  } else {
+    const layer2Matches = await nerDetector.detect(text);
+    const merged = mergeHybridMatches(deterministicMatches, layer2Matches);
+    applied = applyMatches(text, merged, mapping);
   }
 
-  const layer2Matches = await nerDetector.detect(text);
-  const merged = mergeHybridMatches(deterministicMatches, layer2Matches);
-  return applyMatches(text, merged, mapping);
+  if (returnMatches) {
+    return applied;
+  }
+  return { text: applied.text, counts: applied.counts, total: applied.total };
 }
 
-export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) {
+export async function anonymizeChatRequest(
+  body,
+  mapping,
+  { nerDetector, attachmentProcessor, attachmentOverrides = null, tenantId, sessionId } = {},
+) {
   const counts = {};
   let total = 0;
+  let attachmentIndex = 0;
 
   if (!body || !Array.isArray(body.messages)) {
     return { body, stats: { counts, total } };
@@ -201,6 +230,10 @@ export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) 
     if (!msg || typeof msg !== 'object') {
       messages.push(msg);
       continue;
+    }
+
+    if (attachmentProcessor && Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+      attachmentProcessor.rejectLegacyAttachments();
     }
 
     const nextMsg = { ...msg };
@@ -218,6 +251,23 @@ export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) 
           mergeCounts(counts, res.counts);
           total += res.total;
           nextParts.push({ ...part, text: res.text });
+        } else if (part && typeof part === 'object' && attachmentProcessor) {
+          attachmentIndex += 1;
+          attachmentProcessor.checkCountLimit?.(attachmentIndex);
+          const processed = await attachmentProcessor.processPart(part, mapping, {
+            nerDetector,
+            tenantId,
+            sessionId,
+            attachmentIndex,
+            overrides: attachmentOverrides,
+          });
+          if (processed?.stats?.counts) {
+            mergeCounts(counts, processed.stats.counts);
+          }
+          total += processed?.stats?.total || 0;
+          if (Array.isArray(processed?.parts)) {
+            nextParts.push(...processed.parts);
+          }
         } else {
           nextParts.push(part);
         }
