@@ -180,5 +180,5 @@ curl -N https://proxy.yourdomain.com/v1/chat/completions \
 
 ## 5. Operations & Updates
 - **First boot:** allow ~1–2 minutes for the initial ONNX model download into `/app/.cache/models`. Later redeploys reuse the cached weights in seconds.
-- **Graceful shutdown:** `src/server.js` handles `SIGINT` and `SIGTERM`, closing Fastify, `ioredis`, and `nerDetector.dispose()`.
+- **Graceful shutdown:** `src/server.ts` handles `SIGINT` and `SIGTERM`, closing Fastify, `ioredis`, and `nerDetector.dispose()`.
 - **Swapping models (Phase 3):** update `NER_MODEL` in Dokploy and redeploy. Old model folders inside `/app/.cache/models` can be pruned manually whenever you want to reclaim disk space.

@@ -1,9 +1,55 @@
-import { Transform } from 'node:stream';
+import { Transform, type TransformCallback } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
-export function createPlaceholderReplacer(reverseMap) {
+export interface PlaceholderReplacer {
+  push(fragment: string | null | undefined): string;
+  flush(): string;
+}
+
+interface SseToolCallDelta {
+  index?: number | null;
+  function?: {
+    arguments?: string;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+interface SseDelta {
+  content?: string;
+  reasoning_content?: string;
+  tool_calls?: SseToolCallDelta[];
+  [key: string]: unknown;
+}
+
+interface SseChoice {
+  index?: number;
+  delta?: SseDelta;
+  finish_reason?: string | null;
+  [key: string]: unknown;
+}
+
+interface SsePayload {
+  id?: string;
+  object?: string;
+  created?: number;
+  model?: string;
+  choices?: SseChoice[];
+  [key: string]: unknown;
+}
+
+interface SseTemplate {
+  id?: string;
+  object?: string;
+  created?: number;
+  model?: string;
+}
+
+export function createPlaceholderReplacer(
+  reverseMap: Record<string, string> | null | undefined,
+): PlaceholderReplacer {
   const keys = Object.keys(reverseMap || {});
-  if (keys.length === 0) {
+  if (keys.length === 0 || !reverseMap) {
     return {
       push: (fragment) => fragment ?? '',
       flush: () => '',
@@ -14,7 +60,7 @@ export function createPlaceholderReplacer(reverseMap) {
   let pending = '';
 
   return {
-    push(fragment) {
+    push(fragment: string | null | undefined): string {
       if (!fragment) return '';
 
       const input = pending + fragment;
@@ -55,7 +101,7 @@ export function createPlaceholderReplacer(reverseMap) {
       return out;
     },
 
-    flush() {
+    flush(): string {
       const rest = pending;
       pending = '';
       return rest;
@@ -63,12 +109,12 @@ export function createPlaceholderReplacer(reverseMap) {
   };
 }
 
-export function createTextReidentifyStream(reverseMap) {
+export function createTextReidentifyStream(reverseMap: Record<string, string>): Transform {
   const decoder = new StringDecoder('utf8');
   const replacer = createPlaceholderReplacer(reverseMap);
 
   return new Transform({
-    transform(chunk, _encoding, callback) {
+    transform(chunk: Buffer | string, _encoding: BufferEncoding, callback: TransformCallback) {
       const text = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
       const output = replacer.push(text);
       if (output) {
@@ -77,7 +123,7 @@ export function createTextReidentifyStream(reverseMap) {
       callback();
     },
 
-    flush(callback) {
+    flush(callback: TransformCallback) {
       const tail = decoder.end();
       const output = replacer.push(tail) + replacer.flush();
       if (output) {
@@ -88,7 +134,11 @@ export function createTextReidentifyStream(reverseMap) {
   });
 }
 
-function getOrCreateReplacer(map, key, reverseMap) {
+function getOrCreateReplacer<K>(
+  map: Map<K, PlaceholderReplacer>,
+  key: K,
+  reverseMap: Record<string, string>,
+): PlaceholderReplacer {
   let replacer = map.get(key);
   if (!replacer) {
     replacer = createPlaceholderReplacer(reverseMap);
@@ -97,17 +147,17 @@ function getOrCreateReplacer(map, key, reverseMap) {
   return replacer;
 }
 
-export function createSSEReidentifyStream(reverseMap) {
+export function createSSEReidentifyStream(reverseMap: Record<string, string>): Transform {
   const decoder = new StringDecoder('utf8');
-  const contentReplacers = new Map();
-  const reasoningReplacers = new Map();
-  const toolArgReplacers = new Map();
+  const contentReplacers = new Map<number, PlaceholderReplacer>();
+  const reasoningReplacers = new Map<number, PlaceholderReplacer>();
+  const toolArgReplacers = new Map<string, PlaceholderReplacer>();
 
   let lineBuffer = '';
-  let lastTemplate = null;
+  let lastTemplate: SseTemplate | null = null;
 
-  function flushRemainingEvents() {
-    const flushedChoices = new Map();
+  function flushRemainingEvents(): string {
+    const flushedChoices = new Map<number, SseDelta>();
 
     for (const [idx, replacer] of contentReplacers.entries()) {
       const rest = replacer.flush();
@@ -144,13 +194,13 @@ export function createSSEReidentifyStream(reverseMap) {
       return '';
     }
 
-    const choices = Array.from(flushedChoices.entries()).map(([index, delta]) => ({
+    const choices: SseChoice[] = Array.from(flushedChoices.entries()).map(([index, delta]) => ({
       index,
       delta,
       finish_reason: null,
     }));
 
-    const payload = {
+    const payload: SsePayload = {
       ...(lastTemplate || { object: 'chat.completion.chunk' }),
       choices,
     };
@@ -158,7 +208,7 @@ export function createSSEReidentifyStream(reverseMap) {
     return `data: ${JSON.stringify(payload)}\n\n`;
   }
 
-  function processLine(rawLine, push) {
+  function processLine(rawLine: string, push: (out: string) => void): void {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     const trimmed = line.trim();
 
@@ -182,9 +232,9 @@ export function createSSEReidentifyStream(reverseMap) {
       return;
     }
 
-    let payload;
+    let payload: SsePayload;
     try {
-      payload = JSON.parse(jsonText);
+      payload = JSON.parse(jsonText) as SsePayload;
     } catch {
       push(`${line}\n`);
       return;
@@ -267,11 +317,11 @@ export function createSSEReidentifyStream(reverseMap) {
   }
 
   return new Transform({
-    transform(chunk, _encoding, callback) {
+    transform(chunk: Buffer | string, _encoding: BufferEncoding, callback: TransformCallback) {
       const text = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
       lineBuffer += text;
 
-      let newlineIdx;
+      let newlineIdx: number;
       while ((newlineIdx = lineBuffer.indexOf('\n')) !== -1) {
         const line = lineBuffer.slice(0, newlineIdx);
         lineBuffer = lineBuffer.slice(newlineIdx + 1);
@@ -281,7 +331,7 @@ export function createSSEReidentifyStream(reverseMap) {
       callback();
     },
 
-    flush(callback) {
+    flush(callback: TransformCallback) {
       lineBuffer += decoder.end();
       if (lineBuffer.length > 0) {
         processLine(lineBuffer, (out) => this.push(out));

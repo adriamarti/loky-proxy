@@ -10,7 +10,9 @@ import {
   mergeHybridMatches,
   reidentifyChatResponse,
   reidentifyText,
-} from '../../src/engine/anonymizer.js';
+  type ChatCompletionRequest,
+  type ChatMessageContentPart,
+} from '../../src/engine/anonymizer.ts';
 
 describe('anonymizer engine', () => {
   it('assigns consistent placeholders across format variants and returns PII-free stats', () => {
@@ -51,9 +53,9 @@ describe('anonymizer engine', () => {
       enabled: true,
       async detect() {
         return [
-          { type: 'PERSON', raw: 'María García', canonical: 'maría garcía', start: 0, end: 12 },
-          { type: 'ORG', raw: 'Despacho Legal SL', canonical: 'despacho legal sl', start: 16, end: 33 },
-          { type: 'LOC', raw: 'Mayor', canonical: 'mayor', start: 48, end: 53 }, // overlaps ADDRESS
+          { type: 'PERSON' as const, raw: 'María García', canonical: 'maría garcía', start: 0, end: 12, score: 0.99, source: 'ner' as const },
+          { type: 'ORG' as const, raw: 'Despacho Legal SL', canonical: 'despacho legal sl', start: 16, end: 33, score: 0.99, source: 'ner' as const },
+          { type: 'LOC' as const, raw: 'Mayor', canonical: 'mayor', start: 48, end: 53, score: 0.99, source: 'ner' as const }, // overlaps ADDRESS
         ];
       },
     };
@@ -82,7 +84,7 @@ describe('anonymizer engine', () => {
 
   it('anonymizes multimodal messages and tool call arguments without mutating input', async () => {
     const mapping = createEmptyMapping();
-    const request = {
+    const request: ChatCompletionRequest = {
       model: 'gpt-4o-mini',
       messages: [
         { role: 'user', content: 'Mi DNI es 12345678Z' },
@@ -115,10 +117,11 @@ describe('anonymizer engine', () => {
 
     assert.equal(JSON.stringify(request), originalSnapshot);
     assert.equal(body.messages[0].content, 'Mi DNI es [DNI_1]');
-    assert.equal(body.messages[1].content[0].text, 'Revisa el IBAN [IBAN_1]');
-    assert.equal(body.messages[1].content[1].image_url.url, 'https://example.com/img.png');
+    const multimodalContent = body.messages[1].content as ChatMessageContentPart[];
+    assert.equal(multimodalContent[0].text, 'Revisa el IBAN [IBAN_1]');
+    assert.equal((multimodalContent[1].image_url as { url: string }).url, 'https://example.com/img.png');
     assert.equal(
-      body.messages[2].tool_calls[0].function.arguments,
+      body.messages[2].tool_calls?.[0].function?.arguments,
       '{"email":"[EMAIL_1]","dni":"[DNI_1]"}',
     );
     assert.deepEqual(stats, { counts: { DNI: 2, IBAN: 1, EMAIL: 1 }, total: 4 });

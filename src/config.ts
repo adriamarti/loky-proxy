@@ -1,11 +1,45 @@
 import path from 'node:path';
 
+export type NerDtype = 'q8' | 'fp32' | 'fp16' | 'q4' | 'auto';
+export type NerEntityType = 'PERSON' | 'ORG' | 'LOC' | 'ADDRESS';
+
+export interface NerConfig {
+  enabled: boolean;
+  model: string;
+  dtype: NerDtype;
+  minScore: number;
+  entities: NerEntityType[];
+  cacheDir: string;
+  allowlist: string[];
+  warmup: boolean;
+  failOpen: boolean;
+}
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  nodeEnv: string;
+  proxyAuthToken: string;
+  upstreamApiUrl: string;
+  upstreamApiKey: string;
+  redisUrl: string | null;
+  sessionTtlSeconds: number;
+  debugLogRedacted: boolean;
+  blockBinaryAttachments: boolean;
+  ner: NerConfig;
+}
+
 const TRUTHY_VALUES = new Set(['true', '1', 'yes']);
 const FALSY_VALUES = new Set(['false', '0', 'no']);
-const ALLOWED_NER_DTYPES = new Set(['q8', 'fp32', 'fp16', 'q4', 'auto']);
-const ALLOWED_NER_ENTITIES = new Set(['PERSON', 'ORG', 'LOC', 'ADDRESS']);
+const ALLOWED_NER_DTYPES = new Set<string>(['q8', 'fp32', 'fp16', 'q4', 'auto']);
+const ALLOWED_NER_ENTITIES = new Set<string>(['PERSON', 'ORG', 'LOC', 'ADDRESS']);
 
-function parsePositiveInt(raw, name, fallback, { max } = {}) {
+function parsePositiveInt(
+  raw: string | undefined,
+  name: string,
+  fallback: number,
+  { max }: { max?: number } = {},
+): number {
   const valueStr = raw === undefined || raw === null || String(raw).trim() === ''
     ? String(fallback)
     : String(raw).trim();
@@ -23,7 +57,7 @@ function parsePositiveInt(raw, name, fallback, { max } = {}) {
   return parsed;
 }
 
-function parseBoolean(raw, fallback) {
+function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return fallback;
   }
@@ -33,7 +67,13 @@ function parseBoolean(raw, fallback) {
   return fallback;
 }
 
-function parseFloatRange(raw, name, fallback, min, max) {
+function parseFloatRange(
+  raw: string | undefined,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return fallback;
   }
@@ -44,7 +84,7 @@ function parseFloatRange(raw, name, fallback, min, max) {
   return parsed;
 }
 
-function parseNerEntities(raw) {
+function parseNerEntities(raw: string | undefined): NerEntityType[] {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return ['PERSON', 'ORG', 'LOC'];
   }
@@ -65,10 +105,10 @@ function parseNerEntities(raw) {
     }
   }
 
-  return Array.from(new Set(items));
+  return Array.from(new Set(items)) as NerEntityType[];
 }
 
-function parseAllowlist(raw) {
+function parseAllowlist(raw: string | undefined): string[] {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return [];
   }
@@ -78,7 +118,7 @@ function parseAllowlist(raw) {
     .filter(Boolean);
 }
 
-export function loadConfig(env = process.env) {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const port = parsePositiveInt(env.PORT, 'PORT', 3000, { max: 65535 });
   const host = String(env.HOST || '').trim() || '0.0.0.0';
   const nodeEnv = String(env.NODE_ENV || '').trim() || 'development';
@@ -96,7 +136,8 @@ export function loadConfig(env = process.env) {
       throw new Error('Protocol must be http: or https:');
     }
   } catch (err) {
-    throw new Error(`Invalid UPSTREAM_API_URL "${rawUpstreamUrl}": ${err.message}`);
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid UPSTREAM_API_URL "${rawUpstreamUrl}": ${message}`);
   }
 
   const upstreamApiKey = String(env.UPSTREAM_API_KEY || '').trim();
@@ -116,10 +157,10 @@ export function loadConfig(env = process.env) {
     );
   }
 
-  const ner = {
+  const ner: NerConfig = {
     enabled: parseBoolean(env.NER_ENABLED, true),
     model: String(env.NER_MODEL || '').trim() || 'Xenova/bert-base-multilingual-cased-ner-hrl',
-    dtype: nerDtype,
+    dtype: nerDtype as NerDtype,
     minScore: parseFloatRange(env.NER_MIN_SCORE, 'NER_MIN_SCORE', 0.7, 0, 1),
     entities: parseNerEntities(env.NER_ENTITIES),
     cacheDir: path.resolve(String(env.NER_CACHE_DIR || '').trim() || '.cache/models'),

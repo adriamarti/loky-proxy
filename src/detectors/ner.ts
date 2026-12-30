@@ -1,6 +1,91 @@
 import fs from 'node:fs';
+import type { NerConfig, NerDtype, NerEntityType } from '../config.ts';
 
-const LABEL_MAP = {
+export interface NerToken {
+  entity?: string;
+  entity_group?: string;
+  word?: string;
+  score?: number;
+  index?: number;
+  start?: number | null;
+  end?: number | null;
+}
+
+export interface NerPiece {
+  text: string;
+  isSubword: boolean;
+}
+
+export interface NerSpan {
+  type: NerEntityType;
+  pieces: NerPiece[];
+  score: number;
+  start: number | null;
+  end: number | null;
+}
+
+export interface NerMatch {
+  type: NerEntityType;
+  raw: string;
+  canonical: string;
+  start: number;
+  end: number;
+  score: number;
+  source: 'ner';
+}
+
+export interface NerStatus {
+  enabled: boolean;
+  ready: boolean;
+  loading: boolean;
+  model: string | null;
+  entities: string[];
+  error: string | null;
+}
+
+export type NerPipelineRunner = ((
+  text: string,
+  options?: { ignore_labels?: string[] },
+) => Promise<NerToken[]>) & {
+  dispose?: () => Promise<void>;
+};
+
+export interface NerLogger {
+  info?: (...args: unknown[]) => void;
+  warn?: (...args: unknown[]) => void;
+  error?: (...args: unknown[]) => void;
+}
+
+export type NerDetectorOptions = Partial<NerConfig>;
+
+export interface NerDetectorDeps {
+  loadPipeline?: (config: NerDetectorOptions & { model: string; dtype: NerDtype }) => Promise<NerPipelineRunner>;
+  logger?: NerLogger;
+}
+
+export interface NerDetector {
+  enabled: boolean;
+  detect(text: string): Promise<NerMatch[]>;
+  warmup(): Promise<void>;
+  getStatus(): NerStatus;
+  close(): Promise<void>;
+}
+
+interface ActiveSpan {
+  type: NerEntityType;
+  pieces: NerPiece[];
+  scores: number[];
+  start: number | null;
+  end: number | null;
+  lastIndex: number | undefined;
+}
+
+interface TextChunk {
+  text: string;
+  offset: number;
+}
+
+const LABEL_MAP: Record<string, NerEntityType> = {
   PER: 'PERSON',
   PERSON: 'PERSON',
   GIVENNAME: 'PERSON',
@@ -25,15 +110,15 @@ const DEFAULT_NER_STOPLIST = [
   'url', 'api', 'http', 'https',
 ];
 
-function escapeRegex(str) {
+function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function normalizeCanonical(str) {
+function normalizeCanonical(str: string): string {
   return str.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-function normalizeLabel(rawLabel) {
+function normalizeLabel(rawLabel: string | undefined): { bio: string | null; type: NerEntityType | null } {
   if (typeof rawLabel !== 'string') return { bio: null, type: null };
   const trimmed = rawLabel.trim();
   if (!trimmed || trimmed.toUpperCase() === 'O') {
@@ -47,7 +132,7 @@ function normalizeLabel(rawLabel) {
   return { bio, type };
 }
 
-function cleanPieceWord(word) {
+function cleanPieceWord(word: string): NerPiece {
   if (typeof word !== 'string') return { text: '', isSubword: false };
   if (word.startsWith('##')) {
     return { text: word.slice(2), isSubword: true };
@@ -58,7 +143,11 @@ function cleanPieceWord(word) {
   return { text: word, isSubword: false };
 }
 
-function finalizeSpan(span, enabledSet, minScore) {
+function finalizeSpan(
+  span: ActiveSpan | null,
+  enabledSet: Set<string>,
+  minScore: number,
+): NerSpan | null {
   if (!span || !enabledSet.has(span.type)) return null;
   const avgScore = span.scores.reduce((acc, s) => acc + s, 0) / span.scores.length;
   if (avgScore < minScore) return null;
@@ -71,19 +160,25 @@ function finalizeSpan(span, enabledSet, minScore) {
   };
 }
 
-export function mergeNerTokens(tokens, { enabledEntities = ['PERSON', 'ORG', 'LOC'], minScore = 0.7 } = {}) {
+export function mergeNerTokens(
+  tokens: NerToken[],
+  {
+    enabledEntities = ['PERSON', 'ORG', 'LOC'],
+    minScore = 0.7,
+  }: { enabledEntities?: Iterable<string>; minScore?: number } = {},
+): NerSpan[] {
   if (!Array.isArray(tokens) || tokens.length === 0) {
     return [];
   }
 
   const enabledSet = enabledEntities instanceof Set
     ? enabledEntities
-    : new Set(enabledEntities.map((e) => String(e).toUpperCase()));
+    : new Set(Array.from(enabledEntities, (e) => String(e).toUpperCase()));
 
-  const spans = [];
-  let current = null;
+  const spans: NerSpan[] = [];
+  let current: ActiveSpan | null = null;
 
-  const flushCurrent = () => {
+  const flushCurrent = (): void => {
     const finalized = finalizeSpan(current, enabledSet, minScore);
     if (finalized) spans.push(finalized);
     current = null;
@@ -112,22 +207,30 @@ export function mergeNerTokens(tokens, { enabledEntities = ['PERSON', 'ORG', 'LO
 
     const score = typeof token.score === 'number' ? token.score : 1;
     const hasIndex = typeof token.index === 'number';
-    const isAdjacent = !hasIndex || current?.lastIndex === undefined || token.index <= current.lastIndex + 1;
-    const start = Number.isInteger(token.start) ? token.start : null;
-    const end = Number.isInteger(token.end) ? token.end : null;
+    const tokenIndex = token.index;
+    const isAdjacent = !hasIndex || current?.lastIndex === undefined || (tokenIndex !== undefined && tokenIndex <= current.lastIndex + 1);
+    const start = Number.isInteger(token.start) ? (token.start as number) : null;
+    const end = Number.isInteger(token.end) ? (token.end as number) : null;
 
     const shouldContinue = Boolean(current) && (
       (isWordPieceSubword && isAdjacent)
-      || (current.type === type && bio === 'I' && isAdjacent)
-      || (current.type === type && type === 'PERSON' && hasIndex && current.lastIndex !== undefined && token.index === current.lastIndex + 1)
+      || (current !== null && current.type === type && bio === 'I' && isAdjacent)
+      || (
+        current !== null
+        && current.type === type
+        && type === 'PERSON'
+        && hasIndex
+        && current.lastIndex !== undefined
+        && tokenIndex === current.lastIndex + 1
+      )
     );
 
-    if (shouldContinue) {
+    if (shouldContinue && current) {
       current.pieces.push(cleaned);
       current.scores.push(score);
       if (current.start === null && start !== null) current.start = start;
       if (end !== null) current.end = end;
-      if (hasIndex) current.lastIndex = token.index;
+      if (hasIndex) current.lastIndex = tokenIndex;
     } else {
       flushCurrent();
       current = {
@@ -136,7 +239,7 @@ export function mergeNerTokens(tokens, { enabledEntities = ['PERSON', 'ORG', 'LO
         scores: [score],
         start,
         end,
-        lastIndex: hasIndex ? token.index : undefined,
+        lastIndex: hasIndex ? tokenIndex : undefined,
       };
     }
   }
@@ -145,7 +248,7 @@ export function mergeNerTokens(tokens, { enabledEntities = ['PERSON', 'ORG', 'LO
   return spans;
 }
 
-function buildPatternFromPieces(pieces) {
+function buildPatternFromPieces(pieces: NerPiece[]): string {
   let pattern = '';
   for (let i = 0; i < pieces.length; i += 1) {
     const piece = pieces[i];
@@ -162,9 +265,15 @@ function buildPatternFromPieces(pieces) {
   return pattern;
 }
 
-function findSpanOffsets(text, span, searchCursor) {
+function findSpanOffsets(
+  text: string,
+  span: NerSpan,
+  searchCursor: number,
+): { start: number; end: number } | null {
   if (
-    Number.isInteger(span.start)
+    span.start !== null
+    && span.end !== null
+    && Number.isInteger(span.start)
     && Number.isInteger(span.end)
     && span.end > span.start
     && span.end <= text.length
@@ -175,7 +284,7 @@ function findSpanOffsets(text, span, searchCursor) {
   const pattern = buildPatternFromPieces(span.pieces || []);
   if (!pattern) return null;
 
-  const tryMatch = (haystack, offset, flags) => {
+  const tryMatch = (haystack: string, offset: number, flags: string): { start: number; end: number } | null => {
     const regex = new RegExp(pattern, flags);
     const match = regex.exec(haystack);
     if (!match) return null;
@@ -194,7 +303,7 @@ function findSpanOffsets(text, span, searchCursor) {
   );
 }
 
-function expandToWordBoundaries(text, start, end) {
+function expandToWordBoundaries(text: string, start: number, end: number): { start: number; end: number } {
   let s = start;
   let e = end;
   while (s > 0 && LETTER_REGEX.test(text[s - 1])) s -= 1;
@@ -206,17 +315,21 @@ function expandToWordBoundaries(text, start, end) {
   return { start: s, end: e };
 }
 
-function findPlaceholderSpans(text) {
-  const spans = [];
+function findPlaceholderSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
   PLACEHOLDER_SPAN_REGEX.lastIndex = 0;
-  let match;
+  let match: RegExpExecArray | null;
   while ((match = PLACEHOLDER_SPAN_REGEX.exec(text)) !== null) {
     spans.push({ start: match.index, end: match.index + match[0].length });
   }
   return spans;
 }
 
-export function alignEntitiesToText(text, spans, { allowlist = [] } = {}) {
+export function alignEntitiesToText(
+  text: string,
+  spans: NerSpan[],
+  { allowlist = [] }: { allowlist?: string[] } = {},
+): NerMatch[] {
   if (typeof text !== 'string' || text.length === 0 || !Array.isArray(spans) || spans.length === 0) {
     return [];
   }
@@ -226,7 +339,7 @@ export function alignEntitiesToText(text, spans, { allowlist = [] } = {}) {
     ...DEFAULT_NER_STOPLIST,
     ...allowlist.map(normalizeCanonical),
   ]);
-  const aligned = [];
+  const aligned: NerMatch[] = [];
   let searchCursor = 0;
 
   for (const span of spans) {
@@ -278,7 +391,7 @@ export function alignEntitiesToText(text, spans, { allowlist = [] } = {}) {
   return aligned;
 }
 
-export function chunkTextForNer(text, maxChars = 1200, overlapChars = 150) {
+export function chunkTextForNer(text: string, maxChars = 1200, overlapChars = 150): TextChunk[] {
   if (typeof text !== 'string' || text.length === 0) {
     return [];
   }
@@ -286,7 +399,7 @@ export function chunkTextForNer(text, maxChars = 1200, overlapChars = 150) {
     return [{ text, offset: 0 }];
   }
 
-  const chunks = [];
+  const chunks: TextChunk[] = [];
   let start = 0;
 
   while (start < text.length) {
@@ -317,13 +430,13 @@ export function chunkTextForNer(text, maxChars = 1200, overlapChars = 150) {
   return chunks;
 }
 
-function deduplicateMatches(matches) {
+function deduplicateMatches(matches: NerMatch[]): NerMatch[] {
   const sorted = [...matches].sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return (b.end - b.start) - (a.end - a.start);
   });
 
-  const accepted = [];
+  const accepted: NerMatch[] = [];
   for (const candidate of sorted) {
     const overlaps = accepted.some(
       (existing) => candidate.start < existing.end && candidate.end > existing.start,
@@ -337,7 +450,9 @@ function deduplicateMatches(matches) {
   return accepted;
 }
 
-async function defaultLoadPipeline(nerConfig) {
+async function defaultLoadPipeline(
+  nerConfig: NerDetectorOptions & { model: string; dtype: NerDtype },
+): Promise<NerPipelineRunner> {
   const { env, pipeline } = await import('@huggingface/transformers');
   if (nerConfig.cacheDir) {
     fs.mkdirSync(nerConfig.cacheDir, { recursive: true });
@@ -347,15 +462,19 @@ async function defaultLoadPipeline(nerConfig) {
   const options = nerConfig.dtype && nerConfig.dtype !== 'auto'
     ? { dtype: nerConfig.dtype }
     : {};
-  return pipeline('token-classification', nerConfig.model, options);
+  const loaded = await pipeline('token-classification', nerConfig.model, options);
+  return loaded as unknown as NerPipelineRunner;
 }
 
-export function createNerDetector(nerConfig = {}, deps = {}) {
+export function createNerDetector(
+  nerConfig: NerDetectorOptions = {},
+  deps: NerDetectorDeps = {},
+): NerDetector {
   const enabled = Boolean(nerConfig.enabled);
   const model = nerConfig.model || 'Xenova/bert-base-multilingual-cased-ner-hrl';
-  const dtype = nerConfig.dtype || 'q8';
+  const dtype: NerDtype = nerConfig.dtype || 'q8';
   const minScore = nerConfig.minScore ?? 0.7;
-  const entities = nerConfig.entities || ['PERSON', 'ORG', 'LOC'];
+  const entities: NerEntityType[] = nerConfig.entities || ['PERSON', 'ORG', 'LOC'];
   const allowlist = nerConfig.allowlist || [];
   const loadPipelineFn = deps.loadPipeline ?? defaultLoadPipeline;
   const logger = deps.logger;
@@ -381,13 +500,13 @@ export function createNerDetector(nerConfig = {}, deps = {}) {
     };
   }
 
-  let classifier = null;
-  let loadPromise = null;
+  let classifier: NerPipelineRunner | null = null;
+  let loadPromise: Promise<NerPipelineRunner> | null = null;
   let loading = false;
-  let lastError = null;
+  let lastError: string | null = null;
   let closed = false;
 
-  async function ensureLoaded() {
+  async function ensureLoaded(): Promise<NerPipelineRunner> {
     if (classifier) return classifier;
     if (closed) {
       throw new Error('NER detector is closed');
@@ -404,9 +523,9 @@ export function createNerDetector(nerConfig = {}, deps = {}) {
           logger?.info?.({ model, dtype, entities }, 'ONNX NER model ready');
           return loaded;
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
           loading = false;
-          lastError = err?.message || String(err);
+          lastError = err instanceof Error ? err.message : String(err);
           loadPromise = null;
           logger?.error?.({ model, err: lastError }, 'Failed to load ONNX NER model');
           throw err;
@@ -426,14 +545,14 @@ export function createNerDetector(nerConfig = {}, deps = {}) {
       }
     },
 
-    async detect(text) {
+    async detect(text: string): Promise<NerMatch[]> {
       if (typeof text !== 'string' || text.length < 2) {
         return [];
       }
 
       const runner = await ensureLoaded();
       const chunks = chunkTextForNer(text);
-      const allMatches = [];
+      const allMatches: NerMatch[] = [];
 
       for (const chunk of chunks) {
         const tokens = await runner(chunk.text, { ignore_labels: ['O'] });
@@ -452,7 +571,7 @@ export function createNerDetector(nerConfig = {}, deps = {}) {
       return deduplicateMatches(allMatches);
     },
 
-    getStatus() {
+    getStatus(): NerStatus {
       return {
         enabled: true,
         ready: Boolean(classifier),

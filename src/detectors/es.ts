@@ -1,5 +1,42 @@
+export type Layer1EntityType =
+  | 'IBAN'
+  | 'CARD'
+  | 'NSS'
+  | 'EMAIL'
+  | 'DNI'
+  | 'NIE'
+  | 'CIF'
+  | 'ADDRESS'
+  | 'ORG'
+  | 'PHONE';
+
+export interface PiiMatch {
+  type: string;
+  raw: string;
+  canonical: string;
+  start: number;
+  end: number;
+  score?: number;
+  source?: 'ner' | 'regex' | 'session';
+  existingPlaceholder?: string;
+}
+
+interface CollectMatchesOptions {
+  postTrim?: boolean;
+  trimOrgStopwords?: boolean;
+  requireNonSuffixOrg?: boolean;
+}
+
+interface DetectorDefinition {
+  type: Layer1EntityType;
+  regex: RegExp;
+  validate: ((raw: string) => boolean) | null;
+  normalize: (raw: string) => string | null;
+  options?: CollectMatchesOptions;
+}
+
 const DNI_LETTERS = 'TRWAGMYFPDXBNJZSQVHLCKE';
-const NIE_PREFIX_MAP = { X: '0', Y: '1', Z: '2' };
+const NIE_PREFIX_MAP: Record<string, string> = { X: '0', Y: '1', Z: '2' };
 const CIF_DIGIT_ONLY = new Set(['A', 'B', 'E', 'H']);
 const CIF_LETTER_ONLY = new Set(['N', 'P', 'Q', 'R', 'S', 'W']);
 const CIF_CONTROL_LETTERS = 'JABCDEFGHI';
@@ -48,7 +85,7 @@ const BARE_ORG_SUFFIX_REGEX = new RegExp(`^${ORG_LEGAL_SUFFIX}$`, 'u');
 // Explicit Spanish mobile/landline groupings prevent matching IPv4 addresses or arbitrary punctuated numbers.
 const PHONE_REGEX = /(?<![\dA-Za-z+])(?:\(\+34\)[\s.-]?|(?:\+34|0034)[\s.-]?)?(?:[6789]\d{8}|[6789]\d{2}(?:[\s.-]\d{3}){2}|[6789]\d{2}(?:[\s.-]\d{2}){3}|[89]\d[\s.-]\d{3}(?:[\s.-]\d{2}){2})(?![\dA-Za-z])/g;
 
-export function isValidDNI(raw) {
+export function isValidDNI(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const cleaned = raw.replace(/[.\-\s]/g, '').toUpperCase();
   const match = /^(\d{8})([A-Z])$/.exec(cleaned);
@@ -57,7 +94,7 @@ export function isValidDNI(raw) {
   return DNI_LETTERS[num % 23] === match[2];
 }
 
-export function isValidNIE(raw) {
+export function isValidNIE(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const cleaned = raw.replace(/[-\s]/g, '').toUpperCase();
   const match = /^([XYZ])(\d{7})([A-Z])$/.exec(cleaned);
@@ -66,7 +103,7 @@ export function isValidNIE(raw) {
   return DNI_LETTERS[num % 23] === match[3];
 }
 
-export function isValidCIF(raw) {
+export function isValidCIF(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const cleaned = raw.replace(/[-\s]/g, '').toUpperCase();
   const match = /^([ABCDEFGHJNPQRSUVW])(\d{7})([0-9A-J])$/.exec(cleaned);
@@ -99,7 +136,7 @@ export function isValidCIF(raw) {
   return control === expectedDigit || control === expectedLetter;
 }
 
-export function isValidSpanishIBAN(raw) {
+export function isValidSpanishIBAN(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const cleaned = raw.replace(/[\s-]/g, '').toUpperCase();
   if (!/^ES\d{22}$/.test(cleaned)) return false;
@@ -109,7 +146,7 @@ export function isValidSpanishIBAN(raw) {
   return BigInt(rearranged) % 97n === 1n;
 }
 
-export function isValidCardNumber(raw) {
+export function isValidCardNumber(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const digits = raw.replace(/[\s-]/g, '');
   if (!CARD_NETWORK_REGEX.test(digits)) return false;
@@ -129,7 +166,7 @@ export function isValidCardNumber(raw) {
   return sum % 10 === 0;
 }
 
-export function isValidSpanishNSS(raw) {
+export function isValidSpanishNSS(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const digits = raw.replace(/[\s/-]/g, '');
   if (!/^\d{12}$/.test(digits)) return false;
@@ -147,7 +184,7 @@ export function isValidSpanishNSS(raw) {
   return Number(base % 97n) === dc;
 }
 
-function normalizePhone(raw) {
+function normalizePhone(raw: string): string | null {
   const digits = raw.replace(/\D/g, '');
   if (digits.length === 9 && /^[6789]/.test(digits)) {
     return digits;
@@ -161,11 +198,11 @@ function normalizePhone(raw) {
   return null;
 }
 
-function trimTrailingPunctuation(raw) {
+function trimTrailingPunctuation(raw: string): string {
   return raw.replace(/[,;:.]+$/, '');
 }
 
-function trimLeadingOrgStopwords(raw, start) {
+function trimLeadingOrgStopwords(raw: string, start: number): { raw: string; start: number } {
   let trimmed = raw;
   let offset = start;
 
@@ -177,7 +214,7 @@ function trimLeadingOrgStopwords(raw, start) {
     offset += idx;
   }
 
-  let stopMatch;
+  let stopMatch: RegExpExecArray | null;
   while ((stopMatch = ORG_LEADING_STOPWORD_REGEX.exec(trimmed)) !== null) {
     trimmed = trimmed.slice(stopMatch[0].length);
     offset += stopMatch[0].length;
@@ -186,10 +223,17 @@ function trimLeadingOrgStopwords(raw, start) {
   return { raw: trimmed, start: offset };
 }
 
-function collectMatches(text, type, regex, validate, normalize, { postTrim = false, trimOrgStopwords = false, requireNonSuffixOrg = false } = {}) {
-  const results = [];
+function collectMatches(
+  text: string,
+  type: Layer1EntityType,
+  regex: RegExp,
+  validate: ((raw: string) => boolean) | null,
+  normalize: (raw: string) => string | null,
+  { postTrim = false, trimOrgStopwords = false, requireNonSuffixOrg = false }: CollectMatchesOptions = {},
+): PiiMatch[] {
+  const results: PiiMatch[] = [];
   regex.lastIndex = 0;
-  let match;
+  let match: RegExpExecArray | null;
 
   while ((match = regex.exec(text)) !== null) {
     let raw = postTrim ? trimTrailingPunctuation(match[0]) : match[0];
@@ -226,7 +270,7 @@ function collectMatches(text, type, regex, validate, normalize, { postTrim = fal
   return results;
 }
 
-const DETECTORS = [
+const DETECTORS: DetectorDefinition[] = [
   {
     type: 'IBAN',
     regex: IBAN_REGEX,
@@ -298,12 +342,12 @@ const DETECTORS = [
   },
 ];
 
-export function detectSpanishPII(text) {
+export function detectSpanishPII(text: string): PiiMatch[] {
   if (typeof text !== 'string' || text.length === 0) {
     return [];
   }
 
-  const accepted = [];
+  const accepted: PiiMatch[] = [];
 
   for (const detector of DETECTORS) {
     const candidates = collectMatches(
