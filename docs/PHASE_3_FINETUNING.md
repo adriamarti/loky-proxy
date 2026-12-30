@@ -117,11 +117,11 @@ LokyProxy is already decoupled so swapping models requires minimal changes:
    NER_MIN_SCORE=0.70
    ```
 2. If you add new tags (e.g. `MEDICAL`, `CASE_ID`, `VEHICLE_PLATE`):
-   - Add mappings to `LABEL_MAP` in [src/detectors/ner.js](../src/detectors/ner.js).
-   - Add them to `ALLOWED_NER_ENTITIES` in [src/config.js](../src/config.js).
+   - Add mappings to `LABEL_MAP` in [src/detectors/ner.ts](../src/detectors/ner.ts).
+   - Add them to `ALLOWED_NER_ENTITIES` in [src/config.ts](../src/config.ts).
    - The anonymizer engine and SSE streaming layer require **no changes** because they match the generic placeholder regex `/\[[A-Z][A-Z0-9_]*_\d+\]/g`.
 
-> **Tokenizer check for RoBERTa (`roberta-base-bne` / `xlm-roberta-base`):** verify whether the tokenizer emits character offsets (`start`/`end`) or `Ġ`/`▁` prefixes. [src/detectors/ner.js](../src/detectors/ner.js) already handles `##` and `▁`; if a BPE tokenizer emits `Ġ`, add `if (word.startsWith('Ġ'))` inside `cleanPieceWord`.
+> **Tokenizer check for RoBERTa (`roberta-base-bne` / `xlm-roberta-base`):** verify whether the tokenizer emits character offsets (`start`/`end`) or `Ġ`/`▁` prefixes. [src/detectors/ner.ts](../src/detectors/ner.ts) already handles `##` and `▁`; if a BPE tokenizer emits `Ġ`, add `if (word.startsWith('Ġ'))` inside `cleanPieceWord`.
 
 ---
 
@@ -174,7 +174,7 @@ When visual layout matters (multi-column payroll tables, tax forms, ID card fiel
 ## 9. Phase 3b — Multi-Tenant Architecture & Observability
 
 Future architectural extensions (subject to the licensing terms in [LICENSE](../LICENSE)):
-1. **True multi-tenancy:** map client API keys to `tenantId` and pass it into `store.getMapping(sessionId, tenantId)` / `saveMapping(...)` (Redis keys already follow `lokyproxy:<tenantId>:session:<sessionId>` in [src/store/redis.js](../src/store/redis.js)).
+1. **True multi-tenancy:** map client API keys to `tenantId` and pass it into `store.getMapping(sessionId, tenantId)` / `saveMapping(...)` (Redis keys already follow `lokyproxy:<tenantId>:session:<sessionId>` in [src/store/redis.ts](../src/store/redis.ts)).
 2. **Per-tenant policies:** configurable entity sets, `NER_ALLOWLIST`, and `UPSTREAM_API_URL` per tenant.
 3. **PII-free observability:** Prometheus `/metrics` endpoint exposing Layer 1 latency, Layer 2 latency, hit counts per entity type, and upstream errors.
 4. **Continuous evaluation:** CI benchmark running the *Golden Evaluation Set* on every regex or ONNX model change.

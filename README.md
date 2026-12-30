@@ -1,6 +1,6 @@
 # LokyProxy
 
-A lightweight **Node.js (ESM)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
+A lightweight **Node.js (ESM + TypeScript)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
 
 Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
@@ -9,14 +9,14 @@ Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
 ```mermaid
 flowchart LR
-    Client["OpenAI Client\n(Jan / LibreChat / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
-    Server --> L1["Layer 1 (deterministic)\nsrc/detectors/es.js"]
-    Server --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.js"]
+    Client["OpenAI Client\n(Jan / LibreChat / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.ts"]
+    Server --> L1["Layer 1 (deterministic)\nsrc/detectors/es.ts"]
+    Server --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.ts"]
     L1 --> Merge["Hybrid Merge\n(Layer 1 takes priority)"]
     L2 --> Merge
-    Merge <--> Store["Session Vault (TTL)\nsrc/store/redis.js\n(ioredis or in-memory Map)"]
+    Merge <--> Store["Session Vault (TTL)\nsrc/store/redis.ts\n(ioredis or in-memory Map)"]
     Server -->|Pseudonymized payload| LLM["External LLM\n(OpenAI / Gemini / Mistral)"]
-    LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.js"]
+    LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.ts"]
     ReId -->|Re-identified response| Client
 ```
 
@@ -54,17 +54,17 @@ flowchart LR
 ```text
 loky-proxy/
 ├── src/
-│   ├── server.js              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
-│   ├── config.js              # Environment variable parsing & validation (including NER_*)
+│   ├── server.ts              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
+│   ├── config.ts              # Environment variable parsing & validation (including NER_*)
 │   ├── detectors/
-│   │   ├── es.js              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL
-│   │   └── ner.js             # Layer 2: Local ONNX NER via @huggingface/transformers
+│   │   ├── es.ts              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL
+│   │   └── ner.ts             # Layer 2: Local ONNX NER via @huggingface/transformers
 │   ├── engine/
-│   │   └── anonymizer.js      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
+│   │   └── anonymizer.ts      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
 │   ├── store/
-│   │   └── redis.js           # Session vault (ioredis with TTL or in-memory Map fallback)
+│   │   └── redis.ts           # Session vault (ioredis with TTL or in-memory Map fallback)
 │   └── stream/
-│       └── reidentify.js      # UTF-8-safe SSE transform stream with per-choice prefix buffer
+│       └── reidentify.ts      # UTF-8-safe SSE transform stream with per-choice prefix buffer
 ├── test/                      # Automated suites using node:test (43 tests)
 ├── docs/
 │   ├── ARCHITECTURE.md        # Technical deep-dive into the hybrid pipeline & SSE buffering
@@ -78,6 +78,7 @@ loky-proxy/
 ├── .dockerignore
 ├── .gitignore
 ├── Dockerfile                 # node:22-slim (glibc) for onnxruntime-node
+├── tsconfig.json              # Strict TypeScript config (noEmit, native Node type stripping)
 └── package.json
 ```
 
@@ -86,7 +87,7 @@ loky-proxy/
 ## Local Quickstart
 
 ### Prerequisites
-- **Node.js** `>=20` (tested on `v22`)
+- **Node.js** `>=22.18` (native TypeScript execution via type stripping)
 - **Yarn**
 - **Redis** *(optional locally: leaving `REDIS_URL` empty enables the in-memory TTL store)*
 
@@ -123,9 +124,10 @@ DEBUG_LOG_REDACTED=true
 
 > Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
 
-### Automated Tests
+### Automated Tests & Typecheck
 
 ```bash
+yarn typecheck
 yarn test
 ```
 

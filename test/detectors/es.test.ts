@@ -8,7 +8,7 @@ import {
   isValidNIE,
   isValidSpanishIBAN,
   isValidSpanishNSS,
-} from '../../src/detectors/es.js';
+} from '../../src/detectors/es.ts';
 
 describe('Spanish PII validators', () => {
   it('validates DNI check letters and rejects invalid ones', () => {

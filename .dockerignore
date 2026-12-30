@@ -3,7 +3,9 @@ node_modules
 .env.*
 .cache
 .git
+.github
 .gitignore
 test
+tsconfig.json
 *.md
 .DS_Store

@@ -1,18 +1,108 @@
-import { detectSpanishPII } from '../detectors/es.js';
+import { detectSpanishPII, type PiiMatch } from '../detectors/es.ts';
+import type { NerDetector } from '../detectors/ner.ts';
+
+export interface SessionMapping {
+  forward: Record<string, string>;
+  reverse: Record<string, string>;
+  counters: Record<string, number>;
+}
+
+export interface AnonymizeStats {
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface AnonymizeTextResult {
+  text: string;
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface AnonymizeOptions {
+  nerDetector?: Pick<NerDetector, 'enabled' | 'detect'> | null;
+}
+
+export interface ChatMessageContentPart {
+  type?: string;
+  text?: string;
+  image_url?: unknown;
+  file?: unknown;
+  input_audio?: unknown;
+  [key: string]: unknown;
+}
+
+export interface ChatToolCall {
+  id?: string;
+  index?: number;
+  type?: string;
+  function?: {
+    name?: string;
+    arguments?: string;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface ChatMessage {
+  role?: string;
+  content?: string | ChatMessageContentPart[] | null;
+  reasoning_content?: string;
+  refusal?: string;
+  tool_calls?: ChatToolCall[];
+  attachments?: unknown[];
+  [key: string]: unknown;
+}
+
+export interface ChatCompletionRequest {
+  model?: string;
+  stream?: boolean;
+  messages: ChatMessage[];
+  [key: string]: unknown;
+}
+
+export interface ChatCompletionChoice {
+  index?: number;
+  message?: ChatMessage;
+  finish_reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ChatCompletionResponse {
+  id?: string;
+  choices?: ChatCompletionChoice[];
+  [key: string]: unknown;
+}
+
+export interface SpanMatch {
+  type: string;
+  raw: string;
+  canonical?: string;
+  start: number;
+  end: number;
+  existingPlaceholder?: string;
+  score?: number;
+  source?: string;
+}
 
 const PLACEHOLDER_REGEX = /\[[A-Z][A-Z0-9_]*_\d+\]/g;
 const PLACEHOLDER_TYPE_REGEX = /^\[([A-Z0-9_]+)_\d+\]$/;
 
-function escapeRegex(str) {
+function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function detectKnownSessionEntities(text, mapping) {
+export function detectKnownSessionEntities(text: string, mapping: SessionMapping | null | undefined): PiiMatch[] {
   if (typeof text !== 'string' || text.length === 0 || !mapping?.reverse) {
     return [];
   }
 
-  const knownEntries = [];
+  const knownEntries: Array<{
+    placeholder: string;
+    type: string;
+    needle: string;
+    canonical: string;
+  }> = [];
+
   for (const [placeholder, raw] of Object.entries(mapping.reverse)) {
     if (typeof raw !== 'string') continue;
     const needle = raw.trim();
@@ -33,17 +123,17 @@ export function detectKnownSessionEntities(text, mapping) {
 
   knownEntries.sort((a, b) => b.needle.length - a.needle.length);
 
-  const placeholderSpans = [];
+  const placeholderSpans: Array<{ start: number; end: number }> = [];
   PLACEHOLDER_REGEX.lastIndex = 0;
-  let phMatch;
+  let phMatch: RegExpExecArray | null;
   while ((phMatch = PLACEHOLDER_REGEX.exec(text)) !== null) {
     placeholderSpans.push({ start: phMatch.index, end: phMatch.index + phMatch[0].length });
   }
 
-  const accepted = [];
+  const accepted: PiiMatch[] = [];
   for (const entry of knownEntries) {
     const regex = new RegExp(`(?<![\\p{L}\\d])${escapeRegex(entry.needle)}(?![\\p{L}\\d])`, 'giu');
-    let match;
+    let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
       const start = match.index;
       const end = start + match[0].length;
@@ -67,7 +157,7 @@ export function detectKnownSessionEntities(text, mapping) {
   return accepted;
 }
 
-export function createEmptyMapping() {
+export function createEmptyMapping(): SessionMapping {
   return {
     forward: {},
     reverse: {},
@@ -75,18 +165,19 @@ export function createEmptyMapping() {
   };
 }
 
-export function findBinaryAttachments(body) {
+export function findBinaryAttachments(body: { messages?: unknown } | null | undefined): string[] {
   if (!body || !Array.isArray(body.messages)) {
     return [];
   }
 
-  const found = new Set();
+  const found = new Set<string>();
 
   for (const msg of body.messages) {
     if (!msg || typeof msg !== 'object') continue;
+    const typedMsg = msg as ChatMessage;
 
-    if (Array.isArray(msg.content)) {
-      for (const part of msg.content) {
+    if (Array.isArray(typedMsg.content)) {
+      for (const part of typedMsg.content) {
         if (!part || typeof part !== 'object') continue;
         const isBinary = part.type !== 'text'
           || part.image_url !== undefined
@@ -98,7 +189,7 @@ export function findBinaryAttachments(body) {
       }
     }
 
-    if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+    if (Array.isArray(typedMsg.attachments) && typedMsg.attachments.length > 0) {
       found.add('attachment');
     }
   }
@@ -106,14 +197,17 @@ export function findBinaryAttachments(body) {
   return Array.from(found);
 }
 
-function mergeCounts(target, source) {
+function mergeCounts(target: Record<string, number>, source: Record<string, number>): void {
   for (const [type, count] of Object.entries(source)) {
     target[type] = (target[type] || 0) + count;
   }
 }
 
-export function mergeHybridMatches(layer1Matches, layer2Matches) {
-  const accepted = [...layer1Matches];
+export function mergeHybridMatches<T extends SpanMatch, U extends SpanMatch>(
+  layer1Matches: readonly T[],
+  layer2Matches: readonly U[],
+): Array<T | U> {
+  const accepted: Array<T | U> = [...layer1Matches];
 
   for (const candidate of layer2Matches) {
     const overlaps = accepted.some(
@@ -128,12 +222,12 @@ export function mergeHybridMatches(layer1Matches, layer2Matches) {
   return accepted;
 }
 
-function applyMatches(text, matches, mapping) {
+function applyMatches(text: string, matches: readonly PiiMatch[], mapping: SessionMapping): AnonymizeTextResult {
   if (matches.length === 0) {
     return { text, counts: {}, total: 0 };
   }
 
-  const counts = {};
+  const counts: Record<string, number> = {};
   let total = 0;
   let result = '';
   let cursor = 0;
@@ -161,7 +255,7 @@ function applyMatches(text, matches, mapping) {
   return { text: result, counts, total };
 }
 
-export function anonymizeText(text, mapping) {
+export function anonymizeText(text: string, mapping: SessionMapping): AnonymizeTextResult {
   if (typeof text !== 'string' || text.length === 0) {
     return { text, counts: {}, total: 0 };
   }
@@ -170,7 +264,11 @@ export function anonymizeText(text, mapping) {
   return applyMatches(text, matches, mapping);
 }
 
-export async function anonymizeTextAsync(text, mapping, { nerDetector } = {}) {
+export async function anonymizeTextAsync(
+  text: string,
+  mapping: SessionMapping,
+  { nerDetector }: AnonymizeOptions = {},
+): Promise<AnonymizeTextResult> {
   if (typeof text !== 'string' || text.length === 0) {
     return { text, counts: {}, total: 0 };
   }
@@ -188,22 +286,26 @@ export async function anonymizeTextAsync(text, mapping, { nerDetector } = {}) {
   return applyMatches(text, merged, mapping);
 }
 
-export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) {
-  const counts = {};
+export async function anonymizeChatRequest(
+  body: ChatCompletionRequest,
+  mapping: SessionMapping,
+  { nerDetector }: AnonymizeOptions = {},
+): Promise<{ body: ChatCompletionRequest; stats: AnonymizeStats }> {
+  const counts: Record<string, number> = {};
   let total = 0;
 
   if (!body || !Array.isArray(body.messages)) {
     return { body, stats: { counts, total } };
   }
 
-  const messages = [];
+  const messages: ChatMessage[] = [];
   for (const msg of body.messages) {
     if (!msg || typeof msg !== 'object') {
       messages.push(msg);
       continue;
     }
 
-    const nextMsg = { ...msg };
+    const nextMsg: ChatMessage = { ...msg };
 
     if (typeof msg.content === 'string') {
       const res = await anonymizeTextAsync(msg.content, mapping, { nerDetector });
@@ -211,7 +313,7 @@ export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) 
       mergeCounts(counts, res.counts);
       total += res.total;
     } else if (Array.isArray(msg.content)) {
-      const nextParts = [];
+      const nextParts: ChatMessageContentPart[] = [];
       for (const part of msg.content) {
         if (part && part.type === 'text' && typeof part.text === 'string') {
           const res = await anonymizeTextAsync(part.text, mapping, { nerDetector });
@@ -226,7 +328,7 @@ export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) 
     }
 
     if (Array.isArray(msg.tool_calls)) {
-      const nextToolCalls = [];
+      const nextToolCalls: ChatToolCall[] = [];
       for (const tc of msg.tool_calls) {
         if (tc?.function && typeof tc.function.arguments === 'string') {
           const res = await anonymizeTextAsync(tc.function.arguments, mapping, { nerDetector });
@@ -255,7 +357,7 @@ export async function anonymizeChatRequest(body, mapping, { nerDetector } = {}) 
   };
 }
 
-export function reidentifyText(text, reverseMap) {
+export function reidentifyText(text: string, reverseMap: Record<string, string> | null | undefined): string {
   if (typeof text !== 'string' || !reverseMap) {
     return text;
   }
@@ -270,7 +372,10 @@ export function reidentifyText(text, reverseMap) {
   ));
 }
 
-export function reidentifyChatResponse(body, reverseMap) {
+export function reidentifyChatResponse<T extends ChatCompletionResponse>(
+  body: T,
+  reverseMap: Record<string, string> | null | undefined,
+): T {
   if (!body || !Array.isArray(body.choices) || !reverseMap) {
     return body;
   }
@@ -284,7 +389,7 @@ export function reidentifyChatResponse(body, reverseMap) {
       return choice;
     }
 
-    const message = { ...choice.message };
+    const message: ChatMessage = { ...choice.message };
 
     if (typeof message.content === 'string') {
       message.content = reidentifyText(message.content, reverseMap);

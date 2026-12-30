@@ -4,7 +4,7 @@ LokyProxy is an OpenAI-compatible reverse proxy (`/v1/chat/completions`) enginee
 
 ## 1. Two-Layer Hybrid Pipeline
 
-The anonymization engine ([src/engine/anonymizer.js](../src/engine/anonymizer.js)) processes every message (`content` strings, multimodal `{ type: 'text' }` parts, and `tool_calls[].function.arguments`) through two complementary layers:
+The anonymization engine ([src/engine/anonymizer.ts](../src/engine/anonymizer.ts)) processes every message (`content` strings, multimodal `{ type: 'text' }` parts, and `tool_calls[].function.arguments`) through two complementary layers:
 
 ### Why Two Layers
 - **Layer 1 (deterministic):** exact for identifiers governed by strict formats or mathematical check digits, plus high-signal Spanish structural patterns (numbered street addresses, companies with legal suffixes, law firms/clinics).
@@ -24,7 +24,7 @@ Examples of conflicts resolved by this hierarchy:
 
 ---
 
-## 2. Layer 1: Deterministic Spanish Detectors (`src/detectors/es.js`)
+## 2. Layer 1: Deterministic Spanish Detectors (`src/detectors/es.ts`)
 
 | Detector | Algorithm / Rule | Canonical Normalization |
 | :--- | :--- | :--- |
@@ -41,7 +41,7 @@ Examples of conflicts resolved by this hierarchy:
 
 ---
 
-## 3. Layer 2: Local ONNX NER (`src/detectors/ner.js`)
+## 3. Layer 2: Local ONNX NER (`src/detectors/ner.ts`)
 
 Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
@@ -62,16 +62,16 @@ Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
 ## 4. Multi-User Isolation, Session Consistency & TTL Vault
 
-- **Tenant / user ID resolution (`resolveTenantId` in `src/server.js`):**
+- **Tenant / user ID resolution (`resolveTenantId` in `src/server.ts`):**
   - Checks headers in order: `X-Tenant-Id` → `X-OpenWebUI-User-Id` → `X-User-Id` → `'default'`.
   - Sanitizes safe identifiers or hashes arbitrary strings with SHA-256 (`usr-<24 hex>`).
   - Never reads or logs `X-OpenWebUI-User-Name` or `X-OpenWebUI-User-Email`.
-- **Session ID resolution (`resolveSessionId` in `src/server.js`):**
+- **Session ID resolution (`resolveSessionId` in `src/server.ts`):**
   - Checks headers in order: `X-Session-Id` → `X-OpenWebUI-Chat-Id`.
   - Otherwise computes a deterministic SHA-256 digest of `tenantId + model + initial user message` (`auto-<24 hex>`), keeping multi-turn conversations consistent and isolated per user without placing PII in session keys.
 - **Upstream header stripping:** outbound requests sent to the external LLM only include `content-type: application/json` and `authorization: Bearer <UPSTREAM_API_KEY>`, ensuring client/OpenWebUI identity headers are never leaked.
 - **Canonical deduplication:** mappings store `forward["<TYPE>:<canonical>"] -> placeholder` and `reverse[placeholder] -> raw`. Format variants such as `12345678z` and `12.345.678-Z` share `[DNI_1]`.
-- **Store abstraction (`src/store/redis.js`):**
+- **Store abstraction (`src/store/redis.ts`):**
   - Decoupled interface: `getMapping(sessionId, tenantId)`, `saveMapping(sessionId, mapping, ttl, tenantId)`, `deleteMapping(sessionId, tenantId)`, `close()`.
   - Redis key format: `lokyproxy:<tenantId>:session:<sessionId>` with `EX <SESSION_TTL_SECONDS>` (sliding TTL on every write).
   - Responses include `X-Loky-Tenant-Id` and `X-Loky-Session-Id` headers.
@@ -79,7 +79,7 @@ Powered by `@huggingface/transformers` on `onnxruntime-node` (CPU, `glibc`):
 
 ---
 
-## 5. SSE Streaming Re-identification (`src/stream/reidentify.js`)
+## 5. SSE Streaming Re-identification (`src/stream/reidentify.ts`)
 
 LLMs tokenize placeholders and frequently split them across separate SSE frames:
 
