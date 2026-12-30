@@ -1,126 +1,127 @@
 # LokyProxy
 
-Proxy HTTP ligero en **Node.js (ESM)** compatible con el endpoint estándar `/v1/chat/completions` (formato OpenAI) sobre **Fastify**. Pseudonimiza datos personales en España **en local / VPS europeo** antes de enviarlos a una API de LLM externa y re-identifica las respuestas en tiempo real (JSON y *streaming* SSE sin cortar etiquetas).
+A lightweight **Node.js (ESM)** HTTP proxy compatible with the standard OpenAI `/v1/chat/completions` endpoint, built on **Fastify**. It pseudonymizes Spanish personal data **locally or on a European VPS** before forwarding prompts to an external LLM API, and re-identifies responses in real time (both JSON and SSE *streaming* without splitting placeholders).
 
-Orientado a minimización de datos bajo el **RGPD** y las orientaciones de la **AEPD**.
+Designed around **GDPR** data minimization principles and **AEPD** guidance.
 
 > [!IMPORTANT]
-> **Uso estrictamente no comercial, local e individual.** Este código fuente **no puede utilizarse con fines comerciales** ni ofrecerse como servicio (de pago o gratuito) a terceros. Consulta los términos completos en [LICENSE](LICENSE).
+> **Strictly non-commercial, local, individual use only.** This source code **may not be used for commercial purposes** and **may not be offered as a service (paid or free) to third parties**. See full terms in [LICENSE](LICENSE).
 
 ```mermaid
 flowchart LR
-    Client["Cliente OpenAI\n(Jan / LibreChat / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
-    Server --> L1["Capa 1 (determinista)\nsrc/detectors/es.js"]
-    Server --> L2["Capa 2 (ONNX CPU local)\nsrc/detectors/ner.js"]
-    L1 --> Merge["Fusión híbrida\n(Capa 1 tiene prioridad)"]
+    Client["OpenAI Client\n(Jan / LibreChat / curl)"] -->|POST /v1/chat/completions\nBearer token| Server["Fastify Server\nsrc/server.js"]
+    Server --> L1["Layer 1 (deterministic)\nsrc/detectors/es.js"]
+    Server --> L2["Layer 2 (local ONNX CPU)\nsrc/detectors/ner.js"]
+    L1 --> Merge["Hybrid Merge\n(Layer 1 takes priority)"]
     L2 --> Merge
-    Merge <--> Store["Bóveda de sesión (TTL)\nsrc/store/redis.js\n(ioredis o Map en memoria)"]
-    Server -->|Payload pseudonimizado| LLM["LLM Externo\n(OpenAI / Gemini / Mistral)"]
-    LLM -->|JSON o SSE| ReId["Re-identificación al vuelo\nsrc/stream/reidentify.js"]
-    ReId -->|Respuesta re-identificada| Client
+    Merge <--> Store["Session Vault (TTL)\nsrc/store/redis.js\n(ioredis or in-memory Map)"]
+    Server -->|Pseudonymized payload| LLM["External LLM\n(OpenAI / Gemini / Mistral)"]
+    LLM -->|JSON or SSE| ReId["On-the-fly Re-identification\nsrc/stream/reidentify.js"]
+    ReId -->|Re-identified response| Client
 ```
 
-## Estado y hoja de ruta
+## Status & Roadmap
 
-| Fase | Estado | Alcance |
+| Phase | Status | Scope |
 | :--- | :--- | :--- |
-| **Fase 1 (MVP)** | Completada | Proxy Fastify compatible con OpenAI, Capa 1 básica (DNI, NIE, CIF, IBAN, teléfono, email), Redis con TTL + fallback en memoria, streaming SSE sin cortar placeholders y Dockerfile. |
-| **Fase 2 (Híbrido)** | Completada | Capa 1 ampliada (`CARD` Luhn, `NSS` TGSS, `ADDRESS`, `ORG` razones sociales/despachos/clínicas) + Capa 2 **NER local en ONNX sin GPU** (`Xenova/bert-base-multilingual-cased-ner-hrl`, `q8`, `~9–14 ms` en CPU), fail-closed `503`, `Dockerfile` sobre `node:22-slim`. |
-| **Fase 3 (Fine-tuning y documentos)** | Próxima | *Fine-tuning* de un encoder español (`PlanTL-GOB-ES/roberta-base-bne` / `xlm-roberta-base`) exportado a ONNX `q8`, **extracción local PDF/OCR (o modelos documentales multimodales)** para sustituir el bloqueo actual de binarios y base multi-tenant para PYMES. Ver [docs/FASE_3_FINETUNING.md](docs/FASE_3_FINETUNING.md). |
+| **Phase 1 (MVP)** | Completed | OpenAI-compatible Fastify proxy, basic Layer 1 detectors (DNI, NIE, CIF, IBAN, phone, email), Redis with TTL + in-memory fallback, split-safe SSE streaming, and Dockerfile. |
+| **Phase 2 (Hybrid)** | Completed | Expanded Layer 1 (`CARD` Luhn, `NSS` TGSS, `ADDRESS`, `ORG` legal suffixes & firm/clinic prefixes) + Layer 2 **local CPU-only ONNX NER** (`Xenova/bert-base-multilingual-cased-ner-hrl`, `q8`, `~9–14 ms` on CPU), fail-closed `503`, `BLOCK_BINARY_ATTACHMENTS=true`, and `node:22-slim` Dockerfile. |
+| **Phase 3 (Fine-tuning & Documents)** | Next | Fine-tuning a dedicated Spanish encoder (`PlanTL-GOB-ES/roberta-base-bne` / `xlm-roberta-base`) exported to ONNX `q8`, **local PDF/OCR extraction (or multimodal document models)** to replace binary attachment blocking, and multi-tenant architecture. See [docs/PHASE_3_FINETUNING.md](docs/PHASE_3_FINETUNING.md). |
 
 ---
 
-## Entidades detectadas
+## Detected Entities
 
-| Etiqueta | Capa | Qué detecta / validación | Placeholder |
+| Tag | Layer | What it detects / validation | Placeholder |
 | :--- | :--- | :--- | :--- |
-| `IBAN` | Capa 1 | IBAN español (`ES...`) con validación **módulo 97** (`BigInt`) | `[IBAN_1]` |
-| `CARD` | Capa 1 | Tarjetas bancarias (Visa, Mastercard, Amex, Diners, Discover) + **Luhn mod 10** | `[CARD_1]` |
-| `NSS` | Capa 1 | Número de Seguridad Social español (provincia válida + fórmula **TGSS mod 97**) | `[NSS_1]` |
-| `EMAIL` | Capa 1 | Correos electrónicos (admite puntuación final de frase) | `[EMAIL_1]` |
-| `DNI` | Capa 1 | DNI español (8 dígitos + letra de control **módulo 23**) | `[DNI_1]` |
-| `NIE` | Capa 1 | NIE español (`X/Y/Z` + 7 dígitos + letra de control **módulo 23**) | `[NIE_1]` |
-| `CIF` | Capa 1 | CIF español (algoritmo oficial **AEAT** por los 3 grupos de entidad) | `[CIF_1]` |
-| `ADDRESS` | Capa 1 | Direcciones postales españolas/catalanas (tipo de vía + número obligatorio + detalles/CP opcionales) | `[ADDRESS_1]` |
-| `ORG` | Capa 1 + 2 | Razones sociales (`S.L.`, `S.A.`, `S.L.P.`, `C.B.`, etc.), prefijos (`Despacho`, `Clínica`, `Gestoría`, etc.) y organizaciones detectadas por NER | `[ORG_1]` |
-| `PHONE` | Capa 1 | Teléfonos españoles (`+34`, `(+34)`, `0034`, móviles `6/7`, fijos `8/9`) | `[PHONE_1]` |
-| `PERSON` | Capa 2 (ONNX) | Nombres propios y apellidos en texto libre | `[PERSON_1]` |
-| `LOC` | Capa 2 (ONNX) | Ciudades, regiones y ubicaciones en texto libre | `[LOC_1]` |
+| `IBAN` | Layer 1 | Spanish IBAN (`ES...`) with **mod-97** validation (`BigInt`) | `[IBAN_1]` |
+| `CARD` | Layer 1 | Payment cards (Visa, Mastercard, Amex, Diners, Discover) + **Luhn mod 10** | `[CARD_1]` |
+| `NSS` | Layer 1 | Spanish Social Security Number (valid province + **TGSS mod-97** formula) | `[NSS_1]` |
+| `EMAIL` | Layer 1 | Email addresses (handles trailing sentence punctuation) | `[EMAIL_1]` |
+| `DNI` | Layer 1 | Spanish DNI (8 digits + **mod-23** check letter) | `[DNI_1]` |
+| `NIE` | Layer 1 | Spanish NIE (`X/Y/Z` + 7 digits + **mod-23** check letter) | `[NIE_1]` |
+| `CIF` | Layer 1 | Spanish CIF (official **AEAT** algorithm across all 3 entity groups) | `[CIF_1]` |
+| `ADDRESS` | Layer 1 | Spanish/Catalan street addresses (street prefix + required number + optional details/postal code) | `[ADDRESS_1]` |
+| `ORG` | Layer 1 + 2 | Legal entities (`S.L.`, `S.A.`, `S.L.P.`, `C.B.`, etc.), Spanish firm/clinic prefixes (`Despacho`, `Clínica`, `Gestoría`, etc.), and organizations detected by NER | `[ORG_1]` |
+| `PHONE` | Layer 1 | Spanish phone numbers (`+34`, `(+34)`, `0034`, mobiles `6/7`, landlines `8/9`) | `[PHONE_1]` |
+| `PERSON` | Layer 2 (ONNX) | Full names and surnames in free text | `[PERSON_1]` |
+| `LOC` | Layer 2 (ONNX) | Cities, regions, and locations in free text | `[LOC_1]` |
 
 ---
 
-## Estructura del proyecto
+## Project Structure
 
 ```text
 loky-proxy/
 ├── src/
-│   ├── server.js              # Servidor Fastify, auth Bearer, /health, /v1/models y /v1/chat/completions
-│   ├── config.js              # Lectura y validación de variables de entorno (incluye NER_*)
+│   ├── server.js              # Fastify server, Bearer auth, /health, /v1/models, /v1/chat/completions
+│   ├── config.js              # Environment variable parsing & validation (including NER_*)
 │   ├── detectors/
-│   │   ├── es.js              # Capa 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL
-│   │   └── ner.js             # Capa 2: NER local ONNX con @huggingface/transformers
+│   │   ├── es.js              # Layer 1: DNI, NIE, CIF, IBAN, CARD, NSS, ADDRESS, ORG, PHONE, EMAIL
+│   │   └── ner.js             # Layer 2: Local ONNX NER via @huggingface/transformers
 │   ├── engine/
-│   │   └── anonymizer.js      # Fusión híbrida Capa 1 + Capa 2 y des-anonimización
+│   │   └── anonymizer.js      # Hybrid merge (Layer 1 + Layer 2), binary check, re-identification
 │   ├── store/
-│   │   └── redis.js           # Bóveda de sesión (ioredis con TTL o fallback en memoria)
+│   │   └── redis.js           # Session vault (ioredis with TTL or in-memory Map fallback)
 │   └── stream/
-│       └── reidentify.js      # Transform stream SSE con búfer por frame y soporte UTF-8
-├── test/                      # Suites automatizadas con node:test (39 tests)
+│       └── reidentify.js      # UTF-8-safe SSE transform stream with per-choice prefix buffer
+├── test/                      # Automated suites using node:test (41 tests)
 ├── docs/
-│   ├── ARCHITECTURE.md        # Diseño técnico interno del pipeline híbrido y SSE
-│   ├── DEPLOYMENT_DOKPLOY.md  # Guía paso a paso de despliegue en VPS con Dokploy
-│   └── FASE_3_FINETUNING.md   # Hoja de ruta técnica para fine-tuning de NER español + ONNX
-├── SECURITY.md                # Política de seguridad, modelo de amenazas y checklist RGPD
-├── LICENSE                    # Licencia de uso personal, local y no comercial
+│   ├── ARCHITECTURE.md        # Technical deep-dive into the hybrid pipeline & SSE buffering
+│   ├── DEPLOYMENT_DOKPLOY.md  # Step-by-step VPS deployment guide using Dokploy
+│   └── PHASE_3_FINETUNING.md  # Technical blueprint for Spanish NER fine-tuning, ONNX export & OCR
+├── SECURITY.md                # Security guarantees, threat model & GDPR checklist
+├── LICENSE                    # Non-commercial, local, individual-use-only license
 ├── .env.example
 ├── .dockerignore
 ├── .gitignore
-├── Dockerfile                 # node:22-slim (glibc) para onnxruntime-node
+├── Dockerfile                 # node:22-slim (glibc) for onnxruntime-node
 └── package.json
 ```
 
 ---
 
-## Inicio rápido en local
+## Local Quickstart
 
-### Requisitos
-- **Node.js** `>=20` (probado en `v22`)
+### Prerequisites
+- **Node.js** `>=20` (tested on `v22`)
 - **Yarn**
-- **Redis** *(opcional en local: si se deja `REDIS_URL` vacío, se usa un `Map` en memoria con TTL)*
+- **Redis** *(optional locally: leaving `REDIS_URL` empty enables the in-memory TTL store)*
 
-### Instalación y arranque
+### Install & Run
 
 ```bash
 git clone https://github.com/adriamarti/loky-proxy.git
 cd loky-proxy
 yarn install
 cp .env.example .env
-# Edita .env con PROXY_AUTH_TOKEN y UPSTREAM_API_KEY
+# Edit .env with your PROXY_AUTH_TOKEN and UPSTREAM_API_KEY
 yarn dev
 ```
 
-La primera vez que arranque con `NER_ENABLED=true`, descargará los pesos cuantizados (`q8`, ~180 MB) de `Xenova/bert-base-multilingual-cased-ner-hrl` en `NER_CACHE_DIR` (por defecto `.cache/models`). En arranques posteriores corre 100% offline.
+On first startup with `NER_ENABLED=true`, LokyProxy downloads the quantized (`q8`, ~180 MB) weights for `Xenova/bert-base-multilingual-cased-ner-hrl` into `NER_CACHE_DIR` (default `.cache/models`). Subsequent startups run fully offline.
 
-### Probar en local con Google Gemini
+### Local Testing with Google Gemini
 
-Puedes usar la capa oficial compatible con OpenAI de Google AI Studio sin tocar el código:
+Google AI Studio provides an official OpenAI-compatible endpoint that works out of the box:
 
 ```env
 PORT=3000
 NODE_ENV=development
 PROXY_AUTH_TOKEN=test-local-123
 UPSTREAM_API_URL=https://generativelanguage.googleapis.com/v1beta/openai
-UPSTREAM_API_KEY=AIza...tu_clave_de_google_ai_studio
+UPSTREAM_API_KEY=AIza...your_google_ai_studio_key
 REDIS_URL=
 SESSION_TTL_SECONDS=3600
 NER_ENABLED=true
 NER_MIN_SCORE=0.70
+BLOCK_BINARY_ATTACHMENTS=true
 DEBUG_LOG_REDACTED=true
 ```
 
-> Puedes generar un `PROXY_AUTH_TOKEN` seguro con `openssl rand -hex 32`. Mantén siempre `DEBUG_LOG_REDACTED=false` en producción.
+> Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
 
-### Tests automatizados
+### Automated Tests
 
 ```bash
 yarn test
@@ -128,36 +129,36 @@ yarn test
 
 ---
 
-## Variables de entorno
+## Environment Variables
 
-| Variable | Obligatoria | Default | Descripción |
+| Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `PORT` | No | `3000` | Puerto de escucha HTTP |
-| `HOST` | No | `0.0.0.0` | Interfaz de escucha |
-| `NODE_ENV` | No | `production` | Entorno (`production` / `development`) |
-| `PROXY_AUTH_TOKEN` | **Sí** | — | Token Bearer que deben enviar los clientes a LokyProxy |
-| `UPSTREAM_API_URL` | No | `https://api.openai.com/v1` | URL base del proveedor LLM compatible con OpenAI |
-| `UPSTREAM_API_KEY` | **Sí** | — | API key del proveedor externo |
-| `REDIS_URL` | No | — | URL de Redis (`redis://...`). Si se omite, activa el fallback en memoria con TTL |
-| `SESSION_TTL_SECONDS` | No | `3600` | Expiración automática de la bóveda de sesión en segundos |
-| `NER_ENABLED` | No | `true` | Activa/desactiva la Capa 2 NER ONNX |
-| `NER_MODEL` | No | `Xenova/bert-base-multilingual-cased-ner-hrl` | Repositorio Hugging Face ONNX compatible con Transformers.js |
-| `NER_DTYPE` | No | `q8` | Precisión de pesos ONNX (`q8`, `fp32`, `fp16`, `q4`, `auto`) |
-| `NER_MIN_SCORE` | No | `0.70` | Umbral mínimo de confianza `[0, 1]` |
-| `NER_ENTITIES` | No | `PERSON,ORG,LOC` | Entidades activas de NER (`PERSON`, `ORG`, `LOC`, `ADDRESS`) |
-| `NER_CACHE_DIR` | No | `.cache/models` | Directorio de caché local/persistente para los pesos ONNX |
-| `NER_ALLOWLIST` | No | — | Lista separada por comas de términos que no deben ocultarse |
-| `NER_WARMUP` | No | `true` | Precarga el modelo NER en segundo plano al arrancar |
-| `NER_FAIL_OPEN` | No | `false` | `false` = responde `503` si falla NER (RGPD-safe); `true` = continúa solo con Capa 1 |
-| `BLOCK_BINARY_ATTACHMENTS` | No | `true` | Bloquea con HTTP `400` adjuntos binarios/imágenes (`image_url`, `file`, `input_audio`, `attachments`) para evitar fugas sin OCR |
-| `DEBUG_LOG_REDACTED` | No | `false` | Si es `true`, imprime los mensajes ya pseudonimizados enviados al LLM (nunca PII real) |
+| `PORT` | No | `3000` | HTTP listening port |
+| `HOST` | No | `0.0.0.0` | Network interface to bind |
+| `NODE_ENV` | No | `production` | Runtime environment (`production` / `development`) |
+| `PROXY_AUTH_TOKEN` | **Yes** | — | Bearer token required from clients calling LokyProxy |
+| `UPSTREAM_API_URL` | No | `https://api.openai.com/v1` | Base URL of the upstream OpenAI-compatible LLM provider |
+| `UPSTREAM_API_KEY` | **Yes** | — | API key for the upstream provider |
+| `REDIS_URL` | No | — | Redis URL (`redis://...`). If omitted, falls back to an in-memory TTL `Map` |
+| `SESSION_TTL_SECONDS` | No | `3600` | Automatic expiration time for session mappings in seconds |
+| `NER_ENABLED` | No | `true` | Enable/disable Layer 2 local ONNX NER |
+| `NER_MODEL` | No | `Xenova/bert-base-multilingual-cased-ner-hrl` | Hugging Face ONNX repository compatible with Transformers.js |
+| `NER_DTYPE` | No | `q8` | ONNX weight precision (`q8`, `fp32`, `fp16`, `q4`, `auto`) |
+| `NER_MIN_SCORE` | No | `0.70` | Minimum confidence threshold `[0, 1]` |
+| `NER_ENTITIES` | No | `PERSON,ORG,LOC` | Enabled NER entity types (`PERSON`, `ORG`, `LOC`, `ADDRESS`) |
+| `NER_CACHE_DIR` | No | `.cache/models` | Local/persistent directory for ONNX model weights |
+| `NER_ALLOWLIST` | No | — | Comma-separated terms that must never be redacted |
+| `NER_WARMUP` | No | `true` | Preload the NER model in the background on server start |
+| `NER_FAIL_OPEN` | No | `false` | `false` = return `503` if NER fails (GDPR-safe); `true` = fall back to Layer 1 only |
+| `BLOCK_BINARY_ATTACHMENTS` | No | `true` | Reject requests with binary/image parts (`image_url`, `file`, `input_audio`, `attachments`) with HTTP `400` to prevent leaks without OCR |
+| `DEBUG_LOG_REDACTED` | No | `false` | When `true`, logs the already-pseudonymized outbound messages (never raw PII) |
 
 ---
 
 ## Endpoints
 
-### `GET /health` *(sin autenticación)*
-Pensado para *healthchecks* de Docker, Dokploy y Traefik.
+### `GET /health` *(unauthenticated)*
+Designed for Docker, Dokploy, and Traefik health checks.
 
 ```json
 {
@@ -176,17 +177,17 @@ Pensado para *healthchecks* de Docker, Dokploy y Traefik.
 }
 ```
 
-### `GET /v1/models` *(autenticado)*
-Passthrough hacia `${UPSTREAM_API_URL}/models` para que clientes gráficos (Jan, LibreChat, OpenWebUI) listen los modelos disponibles.
+### `GET /v1/models` *(authenticated)*
+Passthrough to `${UPSTREAM_API_URL}/models` for desktop/web clients (Jan, LibreChat, OpenWebUI) that fetch available models.
 
-### `POST /v1/chat/completions` *(autenticado)*
-Endpoint principal compatible con OpenAI. Acepta opcionalmente `X-Session-Id` para mantener consistencia multi-turno (si no se envía, deriva un hash SHA-256 determinista del inicio de la conversación sin incluir PII en la clave).
+### `POST /v1/chat/completions` *(authenticated)*
+Main OpenAI-compatible endpoint. Accepts an optional `X-Session-Id` header for multi-turn consistency (when omitted, a deterministic SHA-256 hash of the initial conversation turn is derived without storing PII in the key).
 
 ```bash
 curl -N http://localhost:3000/v1/chat/completions \
   -H "Authorization: Bearer test-local-123" \
   -H "Content-Type: application/json" \
-  -H "X-Session-Id: caso-001" \
+  -H "X-Session-Id: case-001" \
   -d '{
     "model": "gemini-3.5-flash-lite",
     "stream": true,
@@ -201,21 +202,21 @@ curl -N http://localhost:3000/v1/chat/completions \
 
 ---
 
-## Documentación adicional
+## Additional Documentation
 
-- **[Arquitectura técnica](docs/ARCHITECTURE.md)** — Pipeline híbrido, orden de precedencia, alineación NER y buffering SSE sin cortes.
-- **[Despliegue en Dokploy](docs/DEPLOYMENT_DOKPLOY.md)** — Redis privado, volumen persistente ONNX, `node:22-slim`, Traefik y verificación post-despliegue.
-- **[Plan de Fase 3: Fine-tuning de NER español](docs/FASE_3_FINETUNING.md)** — Selección de modelo base, dataset sintético sin PII, exportación ONNX `q8`, métricas objetivo y evolución multi-tenant.
-- **[Seguridad y privacidad (RGPD)](SECURITY.md)** — Garantías implementadas, límites conocidos y checklist de *hardening* para producción.
+- **[Architecture](docs/ARCHITECTURE.md)** — Hybrid pipeline internals, precedence order, NER alignment, and split-safe SSE buffering.
+- **[Dokploy Deployment](docs/DEPLOYMENT_DOKPLOY.md)** — Private Redis, persistent ONNX volume, `node:22-slim`, Traefik HTTPS, and post-deploy checks.
+- **[Phase 3: Spanish NER Fine-Tuning & Documents](docs/PHASE_3_FINETUNING.md)** — Base model selection, synthetic GDPR-safe dataset, ONNX `q8` export, acceptance metrics, and local PDF/OCR vs. multimodal document handling.
+- **[Security & Privacy (GDPR)](SECURITY.md)** — Implemented guarantees, known limitations, and production hardening checklist.
 
 ---
 
-## Licencia y restricciones de uso
+## License & Usage Restrictions
 
 Copyright (c) 2026 **adriamarti** — [https://github.com/adriamarti/loky-proxy](https://github.com/adriamarti/loky-proxy)
 
-Este proyecto se distribuye bajo la **[LokyProxy Non-Commercial Personal Use License](LICENSE)**:
+This project is distributed under the **[LokyProxy Non-Commercial Personal Use License](LICENSE)**:
 
-- **Permitido:** únicamente el uso **personal, individual, local y no comercial** (estudio, evaluación o instancia privada de un solo usuario).
-- **Prohibido:** cualquier **uso comercial** (incluyendo empresas, despachos, gestorías, clínicas o actividades con ánimo de lucro) sin licencia comercial previa por escrito del autor.
-- **Prohibido:** **ofrecer el servicio a terceros** (SaaS, API pública, proxy compartido o alojamiento gestionado), tanto de pago como gratuito.
+- **Permitted:** **personal, individual, local, non-commercial use only** (study, testing, evaluation, or private single-user self-hosting).
+- **Prohibited:** any **commercial use** (including businesses, agencies, law firms, clinics, or revenue-generating activities) without prior written commercial permission from the author.
+- **Prohibited:** **offering the software as a service to third parties** (SaaS, public API, shared proxy, or managed hosting), whether paid or free.

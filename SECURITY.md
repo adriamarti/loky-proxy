@@ -1,34 +1,35 @@
-# Seguridad y Privacidad (RGPD)
+# Security & Privacy (GDPR)
 
-## Garantías de diseño implementadas
+## Implemented Design Guarantees
 
-- **Procesamiento local de PII:** tanto la Capa 1 (regex + validación matemática) como la Capa 2 (modelo NER en ONNX) se ejecutan localmente en el proceso Node.js. Ningún dato sin pseudonimizar se envía a terceros para ser detectado.
-- **Logs sin PII:** los logs estructurados (Pino) solo registran metadatos agregados (`sessionId`, `redacted` por tipo, `totalRedacted`, `stream`). Nunca se registra el cuerpo original de entrada.
-- **Fail-closed por defecto:** con `NER_FAIL_OPEN=false`, si el modelo ONNX falla o no está disponible, LokyProxy responde `503` y **bloquea** el envío al LLM externo antes que arriesgar una fuga de nombres u organizaciones.
-- **Bóveda efímera con TTL:** el diccionario de equivalencias solo vive en Redis privado (o en `Map` en memoria en desarrollo) y expira automáticamente tras `SESSION_TTL_SECONDS`.
-- **Autenticación segura:** `PROXY_AUTH_TOKEN` se verifica en tiempo constante mediante `crypto.timingSafeEqual`. `UPSTREAM_API_KEY` nunca se devuelve en respuestas ni errores.
-- **Sesiones sin PII:** cuando no se proporciona `X-Session-Id`, el identificador automático se deriva mediante SHA-256 (`auto-<hex>`), sin exponer el texto original.
-- **Contenedor restringido:** la imagen Docker se ejecuta con usuario no-root (`USER node`).
-
----
-
-## Modelo de amenazas y limitaciones honestas
-
-LokyProxy reduce drásticamente la exposición de datos personales frente a un LLM externo, pero **no sustituye por sí solo el cumplimiento integral del RGPD**:
-
-1. **Detección probabilística en texto libre (Capa 2):** el modelo NER puede tener falsos negativos ocasionales en nombres poco frecuentes, empresas sin sufijo legal o jerga muy específica. Por eso existe la hoja de ruta de *fine-tuning* en [docs/FASE_3_FINETUNING.md](docs/FASE_3_FINETUNING.md).
-2. **Cuasi-identificadores indirectos:** frases descriptivas como *"el único cardiólogo del pueblo que nació el día que..."* pueden re-identificar a una persona por contexto aunque no contengan nombre ni DNI.
-3. **Imágenes y adjuntos binarios (bloqueados por defecto):** en mensajes multimodales solo se analizan las partes `{ type: 'text' }`. Por seguridad, **`BLOCK_BINARY_ATTACHMENTS=true`** rechaza con HTTP `400` (`binary_attachment_blocked`) cualquier petición que contenga `image_url`, `file`, `input_audio` o `attachments`, evitando que una foto de un DNI o un PDF escaneado se envíe sin anonimizar al LLM. Si se desactiva explícitamente, dichos adjuntos pasan intactos porque en Fase 2 aún no hay OCR ni redacción visual. Ver las dos opciones planificadas (extracción PDF/OCR local vs multimodalidad) en [docs/FASE_3_FINETUNING.md](docs/FASE_3_FINETUNING.md).
-4. **Proveedor externo:** el LLM externo recibe texto pseudonimizado. Para datos sensibles o clientes empresariales, sigue siendo recomendable usar un proveedor con contrato de encargado de tratamiento (DPA) y política de no-entrenamiento en la UE.
+- **Local PII processing:** both Layer 1 (regex + mathematical validation) and Layer 2 (ONNX NER model) run locally inside the Node.js process. No unredacted data is sent to third-party services for detection.
+- **PII-free logs:** structured Pino logs only record aggregated metadata (`sessionId`, `redacted` counts per entity type, `totalRedacted`, `stream`, `blockedTypes`). The original request payload is never logged.
+- **Fail-closed by default:** with `NER_FAIL_OPEN=false`, if the ONNX model fails to load or run, LokyProxy returns HTTP `503` and **blocks** the outbound LLM call rather than risking an unredacted leak of names or organizations.
+- **Binary attachments blocked by default:** with `BLOCK_BINARY_ATTACHMENTS=true`, images and binary files are rejected with HTTP `400` (`binary_attachment_blocked`) before reaching Redis, NER, or the upstream provider.
+- **Ephemeral TTL vault:** the bidirectional placeholder mapping lives solely in private Redis (or an in-memory `Map` during local development) and expires automatically after `SESSION_TTL_SECONDS`.
+- **Constant-time authentication:** `PROXY_AUTH_TOKEN` is verified with `crypto.timingSafeEqual`. `UPSTREAM_API_KEY` is never exposed in responses or error payloads.
+- **PII-free session IDs:** when `X-Session-Id` is omitted, the automatic session ID is derived via SHA-256 (`auto-<24 hex>`), without exposing the prompt content.
+- **Unprivileged container:** the Docker image runs as non-root (`USER node`).
 
 ---
 
-## Checklist antes de pasar a producción
+## Threat Model & Honest Limitations
 
-- [ ] **TLS obligatorio** (HTTPS vía Traefik / Let's Encrypt) delante de LokyProxy.
-- [ ] **Redis privado** en red interna Docker (puerto `6379` cerrado al exterior y con contraseña).
-- [ ] **`PROXY_AUTH_TOKEN` robusto** (mínimo 32 bytes aleatorios, ej. `openssl rand -hex 32`) y rotación periódica.
-- [ ] **`DEBUG_LOG_REDACTED=false`** en producción.
-- [ ] **`NER_ENABLED=true`**, **`NER_FAIL_OPEN=false`** y **`BLOCK_BINARY_ATTACHMENTS=true`** verificados en `GET /health`.
-- [ ] **`SESSION_TTL_SECONDS`** ajustado al mínimo operativo necesario (ej. `1800`–`3600`).
-- [ ] **Archivo `.env` y carpeta `.cache/`** fuera de control de versiones (ya excluidos en `.gitignore`).
+LokyProxy significantly reduces personal data exposure to external LLM providers, but **does not by itself constitute full GDPR compliance**:
+
+1. **Probabilistic detection in free text (Layer 2):** the NER model can occasionally produce false negatives on uncommon names, companies without legal suffixes, or highly specialized jargon. That is why a fine-tuned Spanish model is planned in [docs/PHASE_3_FINETUNING.md](docs/PHASE_3_FINETUNING.md).
+2. **Indirect quasi-identifiers:** descriptive text such as *"the only cardiologist in town born on..."* can still re-identify a person through context even without a name or national ID.
+3. **Images and binary attachments (blocked by default):** in multimodal messages, only `{ type: 'text' }` parts are inspected. **`BLOCK_BINARY_ATTACHMENTS=true`** rejects any request containing `image_url`, `file`, `input_audio`, or `attachments` with HTTP `400` (`binary_attachment_blocked`) so photos of ID cards or scanned PDFs never leak unredacted. If explicitly disabled, binary parts pass through unmodified because OCR/visual redaction is not yet implemented. See [docs/PHASE_3_FINETUNING.md](docs/PHASE_3_FINETUNING.md) for the planned local PDF/OCR and multimodal options.
+4. **External LLM provider:** the upstream provider still receives pseudonymized text. For sensitive workloads, prefer providers offering a Data Processing Agreement (DPA), zero training on API data, and EU hosting.
+
+---
+
+## Production Hardening Checklist
+
+- [ ] **Enforce TLS** (HTTPS via Traefik / Let's Encrypt) in front of LokyProxy.
+- [ ] **Keep Redis private** on the internal Docker network (port `6379` closed externally, password enabled).
+- [ ] **Strong `PROXY_AUTH_TOKEN`** (at least 32 random bytes, e.g. `openssl rand -hex 32`) rotated periodically.
+- [ ] **`DEBUG_LOG_REDACTED=false`** in production.
+- [ ] **`NER_ENABLED=true`**, **`NER_FAIL_OPEN=false`**, and **`BLOCK_BINARY_ATTACHMENTS=true`** verified via `GET /health`.
+- [ ] **`SESSION_TTL_SECONDS`** set to the shortest practical window (e.g. `1800`–`3600`).
+- [ ] **`.env` and `.cache/`** kept out of version control (excluded in `.gitignore`).

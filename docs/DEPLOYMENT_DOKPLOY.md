@@ -1,50 +1,52 @@
-# Despliegue en Dokploy (VPS europeo)
+# Deploying on Dokploy (European VPS)
 
-Esta guía describe cómo desplegar **LokyProxy** en producción con **Dokploy** (Docker + Traefik + Let's Encrypt) y **Redis privado** en red interna.
+This guide covers self-hosting **LokyProxy** on a VPS managed with **Dokploy** (Docker + Traefik + Let's Encrypt) and a **private Redis** instance on the internal Docker network.
 
-## 1. Requisitos de infraestructura
+> Note: Per [LICENSE](../LICENSE), self-hosting is permitted for **personal, individual, non-commercial use only** unless you hold a separate written commercial license.
 
-- **VPS en la UE** (recomendado para minimizar transferencias y cumplir RGPD): mínimo **2 vCPU y 2 GB RAM** (Node.js + modelo ONNX `q8` en RAM ~300–400 MB + Redis).
-- **Dokploy** instalado con Traefik y certificados Let's Encrypt.
-- **Nota sobre la imagen Docker:** el [Dockerfile](../Dockerfile) usa **`node:22-slim` (glibc)** en lugar de `alpine` (`musl`) porque `onnxruntime-node` requiere binarios nativos compilados contra `glibc`.
+## 1. Infrastructure Requirements
+
+- **European VPS** (recommended for GDPR data minimization): minimum **2 vCPU and 2 GB RAM** (Node.js + quantized ONNX model ~300–400 MB RAM + Redis).
+- **Dokploy** with Traefik and Let's Encrypt enabled.
+- **Base image note:** the [Dockerfile](../Dockerfile) uses **`node:22-slim` (glibc)** instead of `alpine` (`musl`) because `onnxruntime-node` ships native binaries linked against `glibc`.
 
 ---
 
-## 2. Paso a paso en Dokploy
+## 2. Step-by-Step Dokploy Setup
 
-### Paso 1: Crear el servicio Redis privado
-1. En tu proyecto de Dokploy, crea una base de datos **Redis**.
-2. **No expongas el puerto `6379` públicamente.** Redis debe ser accesible solo dentro de la red interna de Docker.
-3. Anota la URL interna (ej. `redis://default:<password>@<nombre-servicio-redis>:6379`).
+### Step 1: Create a Private Redis Service
+1. Inside your Dokploy project, create a **Redis** database service.
+2. **Do not expose port `6379` publicly.** Redis must only be reachable over the internal Docker network.
+3. Copy the internal connection string (e.g. `redis://default:<password>@<redis-service-name>:6379`).
 
-### Paso 2: Crear la aplicación LokyProxy
-1. Crea una nueva aplicación conectada a este repositorio Git.
-2. En *Build Type*, selecciona **Dockerfile** (`./Dockerfile`).
-3. En *Container Port*, configura **`3000`**.
+### Step 2: Create the LokyProxy Application
+1. Create a new Application connected to this Git repository.
+2. Set *Build Type* to **Dockerfile** (`./Dockerfile`).
+3. Set *Container Port* to **`3000`**.
 
-### Paso 3: Configurar volumen persistente para el modelo ONNX
-Para evitar descargar los ~180 MB del modelo cada vez que se redespliega el contenedor:
-1. En la pestaña **Mounts / Volumes**, añade un volumen persistente:
+### Step 3: Mount a Persistent Volume for ONNX Weights
+To avoid re-downloading the ~180 MB model on every deploy:
+1. Under **Mounts / Volumes**, add a persistent volume:
    - **Mount Path:** `/app/.cache/models`
-2. El `Dockerfile` ya crea ese directorio con propietario `node:node` antes de ejecutar con `USER node`.
+2. The `Dockerfile` pre-creates this directory owned by `node:node` before switching to `USER node`.
 
-### Paso 4: Variables de entorno de producción
-Genera un token seguro en local:
+### Step 4: Configure Production Environment Variables
+Generate a strong proxy auth token locally:
 ```bash
 openssl rand -hex 32
 ```
 
-Configura en Dokploy:
+Set these variables in Dokploy:
 ```env
 PORT=3000
 HOST=0.0.0.0
 NODE_ENV=production
 
-PROXY_AUTH_TOKEN=<token_generado_con_openssl>
+PROXY_AUTH_TOKEN=<token_generated_with_openssl>
 UPSTREAM_API_URL=https://api.openai.com/v1
-UPSTREAM_API_KEY=<tu_api_key_real>
+UPSTREAM_API_KEY=<your_real_provider_api_key>
 
-REDIS_URL=redis://default:<password>@<nombre-servicio-redis>:6379
+REDIS_URL=redis://default:<password>@<redis-service-name>:6379
 SESSION_TTL_SECONDS=3600
 
 NER_ENABLED=true
@@ -61,23 +63,23 @@ BLOCK_BINARY_ATTACHMENTS=true
 DEBUG_LOG_REDACTED=false
 ```
 
-> Puedes apuntar `UPSTREAM_API_URL` a cualquier proveedor compatible con OpenAI (ej. Mistral en la UE `https://api.mistral.ai/v1`, o Gemini `https://generativelanguage.googleapis.com/v1beta/openai`).
+> `UPSTREAM_API_URL` works with any OpenAI-compatible provider (e.g. Mistral EU `https://api.mistral.ai/v1`, or Google Gemini `https://generativelanguage.googleapis.com/v1beta/openai`).
 
-### Paso 5: Dominio, HTTPS y Healthcheck
-1. Asigna tu dominio (ej. `proxy.tudominio.es`) con **HTTPS (Let's Encrypt)** activo.
-2. Configura el **Healthcheck Path** en `/health` (puerto `3000`).
-   - El servidor arranca inmediatamente y precarga NER en segundo plano (`NER_WARMUP=true`). Comprueba que `ner.ready` pase a `true` antes de dirigir tráfico crítico.
-3. LokyProxy ya devuelve `Cache-Control: no-cache, no-transform` y `X-Accel-Buffering: no` para evitar que Traefik o proxies intermedios retengan el *streaming* SSE.
+### Step 5: Domain, HTTPS & Healthcheck
+1. Assign your domain (e.g. `proxy.yourdomain.com`) with **HTTPS (Let's Encrypt)** enabled.
+2. Configure **Healthcheck Path** to `/health` on port `3000`.
+   - Fastify binds immediately while `NER_WARMUP=true` loads the model in the background. Confirm `ner.ready` becomes `true` before routing sensitive traffic.
+3. LokyProxy sends `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no` so Traefik and upstream proxies do not buffer SSE chunks.
 
 ---
 
-## 3. Verificación post-despliegue
+## 3. Post-Deploy Verification
 
-### Comprobar salud del servicio, Redis y modelo NER
+### Check Health, Redis & NER Status
 ```bash
-curl -sS https://proxy.tudominio.es/health
+curl -sS https://proxy.yourdomain.com/health
 ```
-Respuesta esperada:
+Expected response:
 ```json
 {
   "status": "ok",
@@ -95,15 +97,15 @@ Respuesta esperada:
 }
 ```
 
-### Comprobar protección Bearer
+### Verify Bearer Auth Enforcement
 ```bash
-curl -i -sS https://proxy.tudominio.es/v1/models
-# Debe devolver HTTP 401
+curl -i -sS https://proxy.yourdomain.com/v1/models
+# Must return HTTP 401
 ```
 
-### Comprobar streaming SSE extremo a extremo
+### Smoke Test End-to-End SSE Streaming
 ```bash
-curl -N https://proxy.tudominio.es/v1/chat/completions \
+curl -N https://proxy.yourdomain.com/v1/chat/completions \
   -H "Authorization: Bearer <PROXY_AUTH_TOKEN>" \
   -H "Content-Type: application/json" \
   -H "X-Session-Id: smoke-test" \
@@ -111,14 +113,14 @@ curl -N https://proxy.tudominio.es/v1/chat/completions \
     "model": "gpt-4o-mini",
     "stream": true,
     "messages": [
-      { "role": "user", "content": "Repite estos datos: María García López, DNI 12345678Z." }
+      { "role": "user", "content": "Repeat these values: María García López, DNI 12345678Z." }
     ]
   }'
 ```
 
 ---
 
-## 4. Operación y actualizaciones
-- **Primer despliegue:** el contenedor tardará ~1–2 min en descargar el modelo ONNX dentro de `/app/.cache/models`. Los despliegues siguientes lo reutilizarán en segundos.
-- **Apagado limpio:** `src/server.js` captura `SIGINT` y `SIGTERM` para cerrar Fastify, `ioredis` y `nerDetector.dispose()` sin fugas.
-- **Cambio de modelo (Fase 3):** cambia `NER_MODEL` en Dokploy y redespliega. El nuevo modelo se descargará en `/app/.cache/models` sin perder los anteriores (puedes limpiar modelos viejos dentro del volumen cuando quieras liberar disco).
+## 4. Operations & Updates
+- **First boot:** allow ~1–2 minutes for the initial ONNX model download into `/app/.cache/models`. Later redeploys reuse the cached weights in seconds.
+- **Graceful shutdown:** `src/server.js` handles `SIGINT` and `SIGTERM`, closing Fastify, `ioredis`, and `nerDetector.dispose()`.
+- **Swapping models (Phase 3):** update `NER_MODEL` in Dokploy and redeploy. Old model folders inside `/app/.cache/models` can be pruned manually whenever you want to reclaim disk space.
