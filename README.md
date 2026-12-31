@@ -156,6 +156,27 @@ yarn typecheck
 yarn test
 ```
 
+### Live End-to-End (E2E) Suite
+
+A GDPR-safe synthetic E2E suite lives under `test/e2e/` (`generate_fixtures.mjs` + `run_e2e.mjs`). It generates 10 synthetic documents (digital/scanned/encrypted PDF, PNG invoice, EXIF-tagged JPEG, PNG with Code 39 barcode + handwritten signature, DOCX, XLSX, CSV, TXT) in `test/e2e/fixtures/` (gitignored) and runs 26 live checks against a running LokyProxy instance.
+
+```bash
+# Reads LOKY_TOKEN (or falls back to PROXY_AUTH_TOKEN) from .env
+yarn test:e2e
+
+# Generate only the synthetic fixture files
+yarn test:e2e:fixtures
+```
+
+Optional environment variables:
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `LOKY_URL` | `https://lokyproxy.floogic.com` | Target LokyProxy base URL |
+| `LOKY_TOKEN` | `PROXY_AUTH_TOKEN` from `.env` | Bearer token for the target instance |
+| `LOKY_MODEL` | `gemini-3.5-flash-lite` | Upstream model used during live requests |
+| `LOKY_RUN_ID` | current timestamp | Prefix for `X-Session-Id` so each run bypasses the Redis attachment cache (also makes it easy to filter in logs/Dozzle) |
+
 ### Full Local Stack with Docker Compose
 
 - **Dedicated API-only stack (`redis` + `docproc` + `lokyproxy`):**
