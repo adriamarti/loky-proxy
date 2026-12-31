@@ -20,6 +20,8 @@
     "dev": "node --watch src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:e2e:fixtures": "node test/e2e/generate_fixtures.mjs",
+    "test:e2e": "node test/e2e/generate_fixtures.mjs && node test/e2e/run_e2e.mjs",
     "docker:up": "docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up -d --build",
     "docker:down": "docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml down",
     "docker:restart": "docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml restart",
