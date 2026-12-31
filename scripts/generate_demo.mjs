@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import sharp from 'sharp';
+import { renderPdfToPngBuffers } from '../src/attachments/extractors/pdf.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildServer } from '../src/server.ts';
 
@@ -445,6 +446,48 @@ async function main() {
       counts: countPlaceholders(docxSent),
     });
 
+    // Case 6: PDF visual_images (side-by-side original page vs visually redacted page sent to LLM)
+    const pdfVisualRes = await callProxy(
+      'demo-pdf-visual',
+      [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Resume el importe total y los datos clave de este contrato.' },
+          { type: 'file', file: { filename: 'contrato_maria_real.pdf', file_data: pdfUri } },
+        ],
+      }],
+      { 'x-loky-pdf-mode': 'visual_images' },
+    );
+    const pdfVisualSentText = extractTextFromContent(pdfVisualRes.outbound.messages[0].content);
+    const pdfVisualSentUris = extractImageDataUris(pdfVisualRes.outbound.messages[0].content);
+    let pdfSideBySideDataUri = null;
+    let pdfMetaNote = '';
+    if (pdfVisualSentUris[0]) {
+      const origPages = await renderPdfToPngBuffers(pdfBuf, { maxPages: 1 });
+      const origPageBuf = origPages[0];
+      const redactedPageBuf = dataUriToBuffer(pdfVisualSentUris[0]);
+      if (origPageBuf) {
+        const sbsPdfBuf = await buildSideBySidePng(
+          origPageBuf,
+          redactedPageBuf,
+          'LokyProxy — PDF visual_images (Original vs Enviado al LLM)',
+        );
+        await fs.writeFile(path.join(OUT_DIR, 'compare_contrato_pdf_visual.png'), sbsPdfBuf);
+        pdfSideBySideDataUri = `data:image/png;base64,${sbsPdfBuf.toString('base64')}`;
+        pdfMetaNote = `Páginas enviadas como imagen redactada: ${pdfVisualSentUris.length} · Tamaño página redactada: ${(redactedPageBuf.length / 1024).toFixed(1)} KB`;
+      }
+    }
+    cases.push({
+      title: '6. PDF vectorizado en modo visual_images (X-Loky-Pdf-Mode: visual_images)',
+      subtitle: 'Alternativa al modo texto: cada página se renderiza y se tapan las entidades con recuadros negros antes de enviarla a un LLM de visión.',
+      originalDisplay: 'Archivo: contrato_maria_real.pdf (modo visual_images)\nPrompt: Resume el importe total y los datos clave de este contrato.',
+      sentDisplay: pdfVisualSentText,
+      responseDisplay: pdfVisualRes.responseText,
+      counts: countPlaceholders(pdfVisualSentText),
+      sideBySideDataUri: pdfSideBySideDataUri,
+      metaNote: pdfMetaNote,
+    });
+
     const healthRes = await app.inject({ method: 'GET', url: '/health' });
     const health = healthRes.json();
 
@@ -461,6 +504,9 @@ async function main() {
     console.log(`   - Informe HTML autocontenido: ${reportPath}`);
     if (sideBySideDataUri) {
       console.log(`   - Imagen comparativa PNG:     ${path.join(OUT_DIR, 'compare_factura_imagen.png')}`);
+    }
+    if (pdfSideBySideDataUri) {
+      console.log(`   - PDF visual comparativa PNG: ${path.join(OUT_DIR, 'compare_contrato_pdf_visual.png')}`);
     }
     console.log('\nAbre demo-output/index.html en tu navegador para ver/exportar a PDF.\n');
   } finally {
