@@ -373,7 +373,10 @@ interface OcrContextRule {
   regex: RegExp;
   normalize: (val: string) => string;
   minDigits: number;
+  validate?: (val: string) => boolean;
 }
+
+const BENIGN_OCR_ORG_PLACEHOLDER_REGEX = /^(?:n\/a|ningun[oa]?|no\s+aplica|pendiente|desconocid[oa]?|sin\s+datos|ninguno|-+)$/iu;
 
 const OCR_CONTEXT_RULES: OcrContextRule[] = [
   {
@@ -424,6 +427,18 @@ const OCR_CONTEXT_RULES: OcrContextRule[] = [
     normalize: (val) => val.trim().replace(/[.,;:]+$/, '').replace(/\s+/g, ' ').toLowerCase(),
     minDigits: 1,
   },
+  {
+    type: 'ORG',
+    regex: /(?<![\p{L}\d])(?:Despacho|Bufete|Gestor[ií]a|Asesor[ií]a|Cl[ií]nica|Notar[ií]a|Empresa|Raz[oó]n[ \t]+social|Sociedad|Emisor)[ \t]*:[ \t]*([^\n\r|]{4,100})/giu,
+    normalize: (val) => val.trim().replace(/[.,;:]+$/, '').replace(/\s+/g, ' ').toLowerCase(),
+    minDigits: 0,
+    validate: (val) => {
+      const trimmed = val.trim();
+      if (BENIGN_OCR_ORG_PLACEHOLDER_REGEX.test(trimmed)) return false;
+      const letters = trimmed.match(/\p{L}/gu) || [];
+      return letters.length >= 4;
+    },
+  },
 ];
 
 function collectOcrNormalizedMatches(
@@ -467,6 +482,7 @@ function collectOcrContextualMatches(text: string): PiiMatch[] {
       if (!captured) continue;
       const digitCount = (captured.match(/\d/g) || []).length;
       if (digitCount < rule.minDigits) continue;
+      if (rule.validate && !rule.validate(captured)) continue;
 
       const offsetInFull = match[0].lastIndexOf(captured);
       if (offsetInFull < 0) continue;

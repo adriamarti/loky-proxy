@@ -267,4 +267,23 @@ describe('detectSpanishPII', () => {
       ],
     );
   });
+
+  it('catches fused contextual OCR ORG labels without false positives or over-redacting', () => {
+    const sample = [
+      'Despacho:DespachoMartinezAsociados',
+      'Empresa: Soluciones Iberia S.L. con CIF B12345674',
+      'Empresa: pendiente',
+      'Emisor: N/A',
+    ].join('\n');
+
+    const matches = detectSpanishPII(sample, { ocrMode: true });
+    assert.deepEqual(
+      matches.map((m) => ({ type: m.type, canonical: m.canonical })),
+      [
+        { type: 'ORG', canonical: 'despachomartinezasociados' },
+        { type: 'ORG', canonical: 'soluciones iberia s.l.' },
+        { type: 'CIF', canonical: 'B12345674' },
+      ],
+    );
+  });
 });
