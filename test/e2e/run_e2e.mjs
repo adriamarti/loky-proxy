@@ -1,8 +1,9 @@
+import 'dotenv/config';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const BASE_URL = (process.env.LOKY_URL || 'https://lokyproxy.floogic.com').replace(/\/+$/, '');
-const TOKEN = process.env.LOKY_TOKEN || '';
+const TOKEN = process.env.LOKY_TOKEN || process.env.PROXY_AUTH_TOKEN || '';
 const MODEL = process.env.LOKY_MODEL || 'gemini-3.5-flash-lite';
 const FIXTURES_DIR = path.resolve(import.meta.dirname, 'fixtures');
 const RUN_ID = process.env.LOKY_RUN_ID || String(Date.now());
