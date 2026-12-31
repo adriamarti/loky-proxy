@@ -43,6 +43,18 @@ def decode_and_normalize_image(
     return img, bgr
 
 
+def _char_width_weight(ch: str) -> float:
+    if ch in "ilI|!.,:;'`1íìîï":
+        return 0.40
+    if ch in " tfrj()[]-/":
+        return 0.55
+    if ch in "WMmw@%&":
+        return 1.35
+    if ch.isupper() or ch.isdigit():
+        return 1.12
+    return 0.95
+
+
 def split_ocr_line_to_words(
     box_4pts: list[list[float]], text: str, score: float, line_index: int
 ) -> list[dict[str, Any]]:
@@ -56,13 +68,17 @@ def split_ocr_line_to_words(
     x0, x1 = min(xs), max(xs)
     y0, y1 = min(ys), max(ys)
     line_w = max(1.0, x1 - x0)
-    total_len = max(1, len(clean_text))
+
+    cum = [0.0]
+    for ch in clean_text:
+        cum.append(cum[-1] + _char_width_weight(ch))
+    total_w = max(1e-6, cum[-1])
 
     words: list[dict[str, Any]] = []
     for match in re.finditer(r"\S+", clean_text):
         word_text = match.group(0)
-        start_ratio = match.start() / total_len
-        end_ratio = match.end() / total_len
+        start_ratio = cum[match.start()] / total_w
+        end_ratio = cum[match.end()] / total_w
         wx0 = x0 + start_ratio * line_w
         wx1 = x0 + end_ratio * line_w
         words.append(

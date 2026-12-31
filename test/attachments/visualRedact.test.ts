@@ -181,4 +181,31 @@ describe('visual image redaction', () => {
     const clean = pixelAt(485, 285);
     assert.ok(clean[0] > 245 && clean[1] > 245 && clean[2] > 245);
   });
+
+  it('slices horizontal bounds proportionally for fused OCR tokens like DNI:12345678ZNIE:X1234567L', () => {
+    const token = 'DNI:12345678ZNIE:X1234567L';
+    const { text, indexedWords } = buildIndexedOcrText([
+      { text: token, bbox: { x0: 60, y0: 226, x1: 490, y1: 252 }, lineIndex: 0 },
+    ]);
+
+    const dniStart = text.indexOf('12345678Z');
+    const nieStart = text.indexOf('X1234567L');
+    const boxes = mapSpansToRedactionBoxes(
+      indexedWords,
+      [
+        { type: 'DNI', placeholder: '[DNI_1]', start: dniStart, end: dniStart + '12345678Z'.length },
+        { type: 'NIE', placeholder: '[NIE_1]', start: nieStart, end: nieStart + 'X1234567L'.length },
+      ],
+      1200,
+      900,
+    );
+
+    assert.equal(boxes.length, 2);
+    const [boxDni, boxNie] = boxes;
+    assert.equal(boxDni.label, '[DNI_1]');
+    assert.equal(boxNie.label, '[NIE_1]');
+    assert.ok(boxDni.x > 60, `expected DNI box shifted right of 'DNI:', got x=${boxDni.x}`);
+    assert.ok(boxDni.x + boxDni.width < boxNie.x + boxNie.width, 'expected distinct DNI and NIE boxes');
+    assert.ok(boxNie.x > boxDni.x, 'expected NIE box to start right of DNI box');
+  });
 });

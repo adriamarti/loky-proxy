@@ -97,6 +97,39 @@ export function buildIndexedOcrText(
   return { text, indexedWords };
 }
 
+function charWidthWeight(ch: string): number {
+  if ("ilI|!.,:;'`1íìîï".includes(ch)) return 0.40;
+  if (' tfrj()[]-/'.includes(ch)) return 0.55;
+  if ('WMmw@%&'.includes(ch)) return 1.35;
+  if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch !== ch.toLowerCase() && ch === ch.toUpperCase())) {
+    return 1.12;
+  }
+  return 0.95;
+}
+
+function sliceWordHorizontalBounds(
+  word: IndexedOcrWord,
+  matchStart: number,
+  matchEnd: number,
+): { x0: number; x1: number } {
+  if ((matchStart <= word.start && matchEnd >= word.end) || word.text.length < 6) {
+    return { x0: word.bbox.x0, x1: word.bbox.x1 };
+  }
+
+  const relStart = Math.max(0, matchStart - word.start);
+  const relEnd = Math.min(word.text.length, matchEnd - word.start);
+  const cum: number[] = [0];
+  for (let i = 0; i < word.text.length; i += 1) {
+    cum.push(cum[i] + charWidthWeight(word.text[i]));
+  }
+  const totalW = Math.max(1e-6, cum[word.text.length]);
+  const wordW = Math.max(0, word.bbox.x1 - word.bbox.x0);
+  return {
+    x0: word.bbox.x0 + (cum[relStart] / totalW) * wordW,
+    x1: word.bbox.x0 + (cum[relEnd] / totalW) * wordW,
+  };
+}
+
 export function mapSpansToRedactionBoxes(
   indexedWords: readonly IndexedOcrWord[] | undefined,
   appliedMatches: ReadonlyArray<Pick<AppliedPiiMatch, 'type' | 'placeholder' | 'start' | 'end'>> | undefined,
@@ -138,9 +171,10 @@ export function mapSpansToRedactionBoxes(
       let y1 = -Infinity;
 
       for (const word of lineWords) {
-        if (word.bbox.x0 < x0) x0 = word.bbox.x0;
+        const sliced = sliceWordHorizontalBounds(word, match.start, match.end);
+        if (sliced.x0 < x0) x0 = sliced.x0;
         if (word.bbox.y0 < y0) y0 = word.bbox.y0;
-        if (word.bbox.x1 > x1) x1 = word.bbox.x1;
+        if (sliced.x1 > x1) x1 = sliced.x1;
         if (word.bbox.y1 > y1) y1 = word.bbox.y1;
       }
 
@@ -149,8 +183,8 @@ export function mapSpansToRedactionBoxes(
       }
 
       const rawHeight = y1 - y0;
-      const padX = Math.max(3, Math.round(rawHeight * 0.12));
-      const padY = Math.max(2, Math.round(rawHeight * 0.10));
+      const padX = Math.max(6, Math.round(rawHeight * 0.30));
+      const padY = Math.max(3, Math.round(rawHeight * 0.14));
 
       const left = Math.max(0, Math.floor(x0 - padX));
       const top = Math.max(0, Math.floor(y0 - padY));
