@@ -5,6 +5,8 @@ const BASE_URL = (process.env.LOKY_URL || 'https://lokyproxy.floogic.com').repla
 const TOKEN = process.env.LOKY_TOKEN || '';
 const MODEL = process.env.LOKY_MODEL || 'gemini-3.5-flash-lite';
 const FIXTURES_DIR = path.resolve(import.meta.dirname, 'fixtures');
+const RUN_ID = process.env.LOKY_RUN_ID || String(Date.now());
+const sid = (name) => `e2e-${RUN_ID}-${name}`;
 
 if (!TOKEN) {
   console.error('ERROR: exporta LOKY_TOKEN antes de ejecutar este script.');
@@ -72,7 +74,7 @@ async function chat({ body, headers = {}, stream = false }) {
 }
 
 async function main() {
-  console.log(`\n=== LokyProxy E2E Suite -> ${BASE_URL} (model: ${MODEL}) ===\n`);
+  console.log(`\n=== LokyProxy E2E Suite -> ${BASE_URL} (model: ${MODEL}, runId: ${RUN_ID}) ===\n`);
 
   await runTest('1.1', 'GET /health (redis + docproc + ner.ready)', async () => {
     const res = await fetch(`${BASE_URL}/health`);
@@ -112,7 +114,7 @@ async function main() {
 
   await runTest('2.4', 'SSRF guard: URL remota https:// -> 400', async () => {
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-ssrf' },
+      headers: { 'X-Session-Id': sid('ssrf') },
       body: {
         messages: [{
           role: 'user',
@@ -129,7 +131,7 @@ async function main() {
 
   await runTest('2.5', 'Header inválido X-Loky-Image-Mode -> 400', async () => {
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-hdr', 'X-Loky-Image-Mode': 'modo-inventado' },
+      headers: { 'X-Session-Id': sid('hdr'), 'X-Loky-Image-Mode': 'modo-inventado' },
       body: { messages: [{ role: 'user', content: 'Hola' }] },
     });
     assert(r.status === 400, `Expected 400, got ${r.status}`);
@@ -138,7 +140,7 @@ async function main() {
 
   await runTest('2.6', 'Audio fail-closed (input_audio) -> 400', async () => {
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-audio' },
+      headers: { 'X-Session-Id': sid('audio') },
       body: {
         messages: [{
           role: 'user',
@@ -157,7 +159,7 @@ async function main() {
     const prompt =
       'Repite exactamente estos datos en una línea: María García López, DNI 12345678Z, NIE X1234567L, CIF B12345674, IBAN ES91 2100 0418 4502 0005 1332, NSS 28 12345678 40, tarjeta 4539 1488 0343 6467, +34 612 345 678, maria.garcia@ejemplo-sintetico.es, Calle de Alcalá 45, 3º B, 28014 Madrid, Despacho Martínez Asociados.';
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-text-all' },
+      headers: { 'X-Session-Id': sid('text-all') },
       body: { messages: [{ role: 'user', content: prompt }] },
     });
     assert(r.status === 200, `Expected 200, got ${r.status}: ${r.text.slice(0, 180)}`);
@@ -172,7 +174,7 @@ async function main() {
   await runTest('3.2', 'Texto SSE streaming: re-identificación sin partir placeholders', async () => {
     const r = await chat({
       stream: true,
-      headers: { 'X-Session-Id': 'e2e-sse-stream' },
+      headers: { 'X-Session-Id': sid('sse-stream') },
       body: {
         messages: [{ role: 'user', content: 'Repite literalmente: Carlos Fernández Ruiz con DNI 12345678Z.' }],
       },
@@ -228,7 +230,7 @@ async function main() {
   await runTest('4.1', 'PDF digital (extract_text por defecto)', async () => {
     const uri = await readFixtureDataUri('contrato_digital.pdf', 'application/pdf');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-pdf-digital' },
+      headers: { 'X-Session-Id': sid('pdf-digital') },
       body: {
         messages: [{
           role: 'user',
@@ -248,7 +250,7 @@ async function main() {
   await runTest('4.2', 'PDF digital con override X-Loky-Pdf-Mode: visual_images', async () => {
     const uri = await readFixtureDataUri('contrato_digital.pdf', 'application/pdf');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-pdf-visual', 'X-Loky-Pdf-Mode': 'visual_images' },
+      headers: { 'X-Session-Id': sid('pdf-visual'), 'X-Loky-Pdf-Mode': 'visual_images' },
       body: {
         messages: [{
           role: 'user',
@@ -266,7 +268,7 @@ async function main() {
   await runTest('4.3', 'PDF con override X-Loky-Pdf-Mode: block -> 400', async () => {
     const uri = await readFixtureDataUri('contrato_digital.pdf', 'application/pdf');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-pdf-block', 'X-Loky-Pdf-Mode': 'block' },
+      headers: { 'X-Session-Id': sid('pdf-block'), 'X-Loky-Pdf-Mode': 'block' },
       body: {
         messages: [{
           role: 'user',
@@ -284,7 +286,7 @@ async function main() {
   await runTest('4.4', 'PDF escaneado (RapidOCR vía docproc)', async () => {
     const uri = await readFixtureDataUri('contrato_escaneado.pdf', 'application/pdf');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-pdf-scanned' },
+      headers: { 'X-Session-Id': sid('pdf-scanned') },
       body: {
         messages: [{
           role: 'user',
@@ -304,7 +306,7 @@ async function main() {
   await runTest('4.5', 'PDF cifrado fail-closed -> 422/400', async () => {
     const uri = await readFixtureDataUri('pdf_cifrado.pdf', 'application/pdf');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-pdf-enc' },
+      headers: { 'X-Session-Id': sid('pdf-enc') },
       body: {
         messages: [{
           role: 'user',
@@ -322,7 +324,7 @@ async function main() {
   await runTest('4.6', 'Imagen PNG (visual_redact por defecto)', async () => {
     const uri = await readFixtureDataUri('factura_pii.png', 'image/png');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-img-png' },
+      headers: { 'X-Session-Id': sid('img-png') },
       body: {
         messages: [{
           role: 'user',
@@ -342,7 +344,7 @@ async function main() {
   await runTest('4.7', 'Imagen JPEG con EXIF PII (visual_redact + EXIF strip)', async () => {
     const uri = await readFixtureDataUri('factura_exif.jpg', 'image/jpeg');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-img-exif' },
+      headers: { 'X-Session-Id': sid('img-exif') },
       body: {
         messages: [{
           role: 'user',
@@ -360,7 +362,7 @@ async function main() {
   await runTest('4.8', 'Imagen PNG con override X-Loky-Image-Mode: extract_text', async () => {
     const uri = await readFixtureDataUri('factura_pii.png', 'image/png');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-img-txt', 'X-Loky-Image-Mode': 'extract_text' },
+      headers: { 'X-Session-Id': sid('img-txt'), 'X-Loky-Image-Mode': 'extract_text' },
       body: {
         messages: [{
           role: 'user',
@@ -380,7 +382,7 @@ async function main() {
   await runTest('4.9', 'Imagen PNG con override X-Loky-Image-Mode: block -> 400', async () => {
     const uri = await readFixtureDataUri('factura_pii.png', 'image/png');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-img-block', 'X-Loky-Image-Mode': 'block' },
+      headers: { 'X-Session-Id': sid('img-block'), 'X-Loky-Image-Mode': 'block' },
       body: {
         messages: [{
           role: 'user',
@@ -398,7 +400,7 @@ async function main() {
   await runTest('4.10', 'Imagen con barcode Code39 + firma manuscrita (docproc vision)', async () => {
     const uri = await readFixtureDataUri('factura_barcode_firma.png', 'image/png');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-img-vision' },
+      headers: { 'X-Session-Id': sid('img-vision') },
       body: {
         messages: [{
           role: 'user',
@@ -419,7 +421,7 @@ async function main() {
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-docx' },
+      headers: { 'X-Session-Id': sid('docx') },
       body: {
         messages: [{
           role: 'user',
@@ -442,7 +444,7 @@ async function main() {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-xlsx' },
+      headers: { 'X-Session-Id': sid('xlsx') },
       body: {
         messages: [{
           role: 'user',
@@ -462,7 +464,7 @@ async function main() {
   await runTest('4.13', 'CSV (datos.csv)', async () => {
     const uri = await readFixtureDataUri('datos.csv', 'text/csv');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-csv' },
+      headers: { 'X-Session-Id': sid('csv') },
       body: {
         messages: [{
           role: 'user',
@@ -482,7 +484,7 @@ async function main() {
   await runTest('4.14', 'TXT (notas.txt)', async () => {
     const uri = await readFixtureDataUri('notas.txt', 'text/plain');
     const r = await chat({
-      headers: { 'X-Session-Id': 'e2e-txt' },
+      headers: { 'X-Session-Id': sid('txt') },
       body: {
         messages: [{
           role: 'user',
