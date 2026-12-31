@@ -58,7 +58,7 @@ const STREET_NUMBER = '(?:,?[ \\t]*(?:n\\.?[º°]|n[úu]m\\.?|num\\.?|#)?[ \\t]*
 const ADDRESS_DETAILS = "(?:,[ \\t]*(?!\\d{5}\\b)(?:(?:portal|esc\\.?|escalera|planta|piso|puerta|pta\\.?|bloque|blq\\.?|bajo|entlo\\.?|entresuelo|[áa]tico|duplicado|dup\\.?|bis|izq\\.?|izda\\.?|izquierda|dcha\\.?|derecha|centro|[\\d]+(?:[º°ª”]|[o](?=[ \\t]+(?:[A-Za-z]|izq|dcha|centro|,|$)))?)(?:[ \\t]+[\\p{L}\\dº°ª-]+){0,2}))*";
 const ADDRESS_POSTAL_CITY = "(?:,[ \\t]*(?:0[1-9]|[1-4]\\d|5[0-2])\\d{3}[ \\t]+[\\p{Lu}][\\p{L}'’-]+(?:[ \\t]+(?:de|del|la|las|los|el|y|i|d'|l')?[\\p{L}'’-]+){0,2})?";
 const ADDRESS_REGEX = new RegExp(
-  `(?<![\\p{L}\\d])${STREET_PREFIX}[ \\t]+${STREET_NAME}${STREET_NUMBER}${ADDRESS_DETAILS}${ADDRESS_POSTAL_CITY}`,
+  `(?<![\\p{L}\\d])(?:${STREET_PREFIX}[ \\t]+|C\\/[ \\t]*)${STREET_NAME}${STREET_NUMBER}${ADDRESS_DETAILS}${ADDRESS_POSTAL_CITY}`,
   'giu',
 );
 
@@ -417,6 +417,12 @@ const OCR_CONTEXT_RULES: OcrContextRule[] = [
     regex: /(?<![A-Za-z0-9])(?:DN[Il1|]|N[Il1|]F)[:\s.#-]{1,6}((?:[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}|[0-9A-Za-z]{4}[ \t]+[0-9A-Za-z]{4}|[0-9A-Za-z]{7,9})[-]?[0-9A-Za-z])(?=$|[^A-Za-z0-9]|(?:NIE|NIF|CIF|NSS|IBAN))/gi,
     normalize: (val) => val.replace(/[.\-\s]/g, '').toUpperCase(),
     minDigits: 5,
+  },
+  {
+    type: 'ADDRESS',
+    regex: /(?<![\p{L}\d])(?:Domicilio|Direcci[oó]n|Residencia)(?:[ \t]+(?:fiscal|social|postal))?[ \t]*[:][ \t]*([^\n\r]{6,120})/giu,
+    normalize: (val) => val.trim().replace(/[.,;:]+$/, '').replace(/\s+/g, ' ').toLowerCase(),
+    minDigits: 1,
   },
 ];
 

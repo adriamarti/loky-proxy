@@ -248,4 +248,23 @@ describe('detectSpanishPII', () => {
       ],
     );
   });
+
+  it('catches C/ addresses without space and contextual OCR-glitched address labels without false positives', () => {
+    const sample = [
+      'C/Alcalá 45, 28014 Madrid',
+      'Domicilio: CalIe deAlcala 45, 3o B, 28014 Madrid',
+      'Dirección fiscal: Avda. Diagonal 123, 08008 Barcelona',
+      'Domicilio fiscal: pendiente de confirmar',
+    ].join('\n');
+
+    const matches = detectSpanishPII(sample, { ocrMode: true });
+    assert.deepEqual(
+      matches.map((m) => ({ type: m.type, canonical: m.canonical })),
+      [
+        { type: 'ADDRESS', canonical: 'c/alcalá 45, 28014 madrid' },
+        { type: 'ADDRESS', canonical: 'calie dealcala 45, 3o b, 28014 madrid' },
+        { type: 'ADDRESS', canonical: 'avda. diagonal 123, 08008 barcelona' },
+      ],
+    );
+  });
 });
