@@ -55,7 +55,7 @@ const CIF_REGEX = /(?<![A-Za-z0-9])[ABCDEFGHJNPQRSUVWabcdefghjnpqrsuvw][-]?\d{7}
 const STREET_PREFIX = '(?:Calle|C\\/|C\\.|Avenida|Avda\\.?|Av\\.|Paseo|P[º°]|Plaza|Pza\\.?|Pl\\.|Ronda|Camino|Carretera|Ctra\\.?|Traves[ií]a|Travessera|Carrer|Rambla|Avinguda|Pla[çc]a|R[úu]a|Pasaje|Glorieta|Bulevar|Urbanizaci[oó]n|Urb\\.|Pol[ií]gono|Pol\\.)';
 const STREET_NAME = "(?:(?:(?:de|del|la|las|los|el|y|i)[ \\t]+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)(?:[ \\t]+(?:(?:(?:de|del|la|las|los|el|y|i)[ \\t]+|(?:d'|l'))?[\\p{L}][\\p{L}'’.-]*)){0,5}";
 const STREET_NUMBER = '(?:,?[ \\t]*(?:n\\.?[º°]|n[úu]m\\.?|num\\.?|#)?[ \\t]*\\d{1,4}[A-Za-z]?|[ \\t]+s\\/n)';
-const ADDRESS_DETAILS = "(?:,[ \\t]*(?!\\d{5}\\b)(?:(?:portal|esc\\.?|escalera|planta|piso|puerta|pta\\.?|bloque|blq\\.?|bajo|entlo\\.?|entresuelo|[áa]tico|duplicado|dup\\.?|bis|izq\\.?|izda\\.?|izquierda|dcha\\.?|derecha|centro|[\\d]+[º°ª]?)(?:[ \\t]+[\\p{L}\\dº°ª-]+){0,2}))*";
+const ADDRESS_DETAILS = "(?:,[ \\t]*(?!\\d{5}\\b)(?:(?:portal|esc\\.?|escalera|planta|piso|puerta|pta\\.?|bloque|blq\\.?|bajo|entlo\\.?|entresuelo|[áa]tico|duplicado|dup\\.?|bis|izq\\.?|izda\\.?|izquierda|dcha\\.?|derecha|centro|[\\d]+(?:[º°ª”]|[o](?=[ \\t]+(?:[A-Za-z]|izq|dcha|centro|,|$)))?)(?:[ \\t]+[\\p{L}\\dº°ª-]+){0,2}))*";
 const ADDRESS_POSTAL_CITY = "(?:,[ \\t]*(?:0[1-9]|[1-4]\\d|5[0-2])\\d{3}[ \\t]+[\\p{Lu}][\\p{L}'’-]+(?:[ \\t]+(?:de|del|la|las|los|el|y|i|d'|l')?[\\p{L}'’-]+){0,2})?";
 const ADDRESS_REGEX = new RegExp(
   `(?<![\\p{L}\\d])${STREET_PREFIX}[ \\t]+${STREET_NAME}${STREET_NUMBER}${ADDRESS_DETAILS}${ADDRESS_POSTAL_CITY}`,
@@ -363,6 +363,7 @@ function normalizeOcrDigits(str: string): string {
 
 const OCR_DIGIT_CHAR = '[0-9OoIl|SsB]';
 const OCR_IBAN_REGEX = new RegExp(`(?<![A-Za-z0-9])ES${OCR_DIGIT_CHAR}{2}(?:[\\s-]?${OCR_DIGIT_CHAR}){20}(?![A-Za-z0-9])`, 'gi');
+const OCR_EMAIL_REGEX = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+[ \t]*@[ \t]*[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*[ \t]*\.[ \t]*[A-Za-z]{2,}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/g;
 const OCR_NSS_REGEX = new RegExp(`(?<![\\dA-Za-z])${OCR_DIGIT_CHAR}{2}[\\s/-]?${OCR_DIGIT_CHAR}{8}[\\s/-]?${OCR_DIGIT_CHAR}{2}(?![\\dA-Za-z])`, 'g');
 const OCR_DNI_REGEX = new RegExp(`(?<![A-Za-z0-9])(?:${OCR_DIGIT_CHAR}{2}\\.${OCR_DIGIT_CHAR}{3}\\.${OCR_DIGIT_CHAR}{3}|${OCR_DIGIT_CHAR}{8})(?:[-]?[A-Za-z0-9]|\\s[A-Z0-9])(?![A-Za-z0-9])`, 'g');
 const OCR_NIE_REGEX = new RegExp(`(?<![A-Za-z0-9])[XYZxyz][-]?${OCR_DIGIT_CHAR}{7}(?:[-]?[A-Za-z]|\\s[A-Z])(?![A-Za-z0-9])`, 'g');
@@ -413,7 +414,7 @@ const OCR_CONTEXT_RULES: OcrContextRule[] = [
   },
   {
     type: 'DNI',
-    regex: /(?<![A-Za-z0-9])(?:DNI|NIF)[:\s.#-]{1,6}((?:[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}|[0-9A-Za-z]{7,9})[-]?[0-9A-Za-z])(?![A-Za-z0-9])/gi,
+    regex: /(?<![A-Za-z0-9])(?:DN[Il1|]|N[Il1|]F)[:\s.#-]{1,6}((?:[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}|[0-9A-Za-z]{4}[ \t]+[0-9A-Za-z]{4}|[0-9A-Za-z]{7,9})[-]?[0-9A-Za-z])(?=$|[^A-Za-z0-9]|(?:NIE|NIF|CIF|NSS|IBAN))/gi,
     normalize: (val) => val.replace(/[.\-\s]/g, '').toUpperCase(),
     minDigits: 5,
   },
@@ -541,6 +542,15 @@ export function detectSpanishPII(
   }
 
   if (ocrMode) {
+    pushNonOverlapping(
+      collectOcrNormalizedMatches(
+        text,
+        'EMAIL',
+        OCR_EMAIL_REGEX,
+        null,
+        (raw) => raw.replace(/[ \t]+/g, '').toLowerCase(),
+      ),
+    );
     pushNonOverlapping(
       collectOcrNormalizedMatches(
         text,
