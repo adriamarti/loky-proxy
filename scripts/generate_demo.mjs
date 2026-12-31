@@ -282,7 +282,10 @@ async function main() {
   });
 
   let lastOutbound = null;
-  const mockFetch = async (_url, init) => {
+  const mockFetch = async (url, init) => {
+    if (!String(url).startsWith('https://mock-upstream.local/')) {
+      return globalThis.fetch(url, init);
+    }
     const parsed = JSON.parse(init?.body || '{}');
     lastOutbound = parsed;
     const lastUser = [...(parsed.messages || [])].reverse().find((m) => m.role === 'user');
