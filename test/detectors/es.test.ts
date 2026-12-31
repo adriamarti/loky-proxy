@@ -225,4 +225,27 @@ describe('detectSpanishPII', () => {
     const benignOcr = detectSpanishPII('DNI válido\nCuenta corriente activa\nDOCUMENTO IMPORTANTE', { ocrMode: true });
     assert.equal(benignOcr.length, 0);
   });
+
+  it('catches fused DNI/NIE labels, spaced OCR emails, and ordinal OCR glitches in addresses', () => {
+    const sample = [
+      'DNI:12345678ZNIE:X1234567L',
+      'DNl: 1234 5678Z',
+      'Email: maria.garcia @ejemplo-sintetico.es',
+      'Domicilio: Calle de Alcala 45, 3o B, 28014 Madrid',
+      'Domicilio: Calle de Alcala 45, 3” B, 28014 Madrid',
+    ].join('\n');
+
+    const matches = detectSpanishPII(sample, { ocrMode: true });
+    assert.deepEqual(
+      matches.map((m) => ({ type: m.type, canonical: m.canonical })),
+      [
+        { type: 'DNI', canonical: '12345678Z' },
+        { type: 'NIE', canonical: 'X1234567L' },
+        { type: 'DNI', canonical: '12345678Z' },
+        { type: 'EMAIL', canonical: 'maria.garcia@ejemplo-sintetico.es' },
+        { type: 'ADDRESS', canonical: 'calle de alcala 45, 3o b, 28014 madrid' },
+        { type: 'ADDRESS', canonical: 'calle de alcala 45, 3” b, 28014 madrid' },
+      ],
+    );
+  });
 });
