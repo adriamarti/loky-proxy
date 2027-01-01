@@ -89,10 +89,14 @@ loky-proxy/
 │   ├── Dockerfile
 │   ├── requirements.txt
 │   └── app/                   # main.py, detectors.py, pdf_utils.py
-├── test/                      # Automated suites using node:test (68 tests)
+├── scripts/
+│   └── generate_demo.mjs      # Real-pipeline before/after visual proof generator (HTML + side-by-side PNGs)
+├── test/                      # Automated unit/integration suites (node:test)
+│   └── e2e/                   # Synthetic fixture generator & 26-check live E2E suite
 ├── docs/
 │   ├── ARCHITECTURE.md        # Technical deep-dive into the hybrid pipeline & SSE buffering
 │   ├── DEPLOYMENT_DOKPLOY.md  # Step-by-step VPS deployment guide using Dokploy & OpenWebUI
+│   ├── NEXT_IMPROVEMENTS.md   # Planned BYOD manual test harness & multi-provider BYOK routing
 │   └── PHASE_3_FINETUNING.md  # Technical blueprint for Spanish NER fine-tuning, ONNX export & OCR
 ├── SECURITY.md                # Security guarantees, threat model & GDPR checklist
 ├── LICENSE                    # Non-commercial, local, individual-use-only license
@@ -149,33 +153,73 @@ DEBUG_LOG_REDACTED=true
 
 > Only `PROXY_AUTH_TOKEN` and `UPSTREAM_API_KEY` are required — all attachment and OCR options already ship with ready-to-use defaults (`visual_redact` for images, `extract_text` + OCR fallback for PDFs). Generate a strong `PROXY_AUTH_TOKEN` with `openssl rand -hex 32`. Always keep `DEBUG_LOG_REDACTED=false` in production.
 
-### Automated Tests & Typecheck
+### Testing & Self-Validation
+
+Anyone evaluating LokyProxy can validate the pipeline locally at **three levels**—starting offline with zero API keys and progressing to the full Docker stack:
+
+#### Level 1 — Offline Unit & Integration Tests (no API keys, no Docker)
+
+Runs all deterministic Layer 1 checksum validators, NER alignment, OCR/visual redaction, SSE buffering, authentication, and fail-closed security tests:
 
 ```bash
 yarn typecheck
 yarn test
 ```
 
-### Live End-to-End (E2E) Suite
+#### Level 2 — Visual Before/After Proof Locally (no external LLM API key)
 
-A GDPR-safe synthetic E2E suite lives under `test/e2e/` (`generate_fixtures.mjs` + `run_e2e.mjs`). It generates 10 synthetic documents (digital/scanned/encrypted PDF, PNG invoice, EXIF-tagged JPEG, PNG with Code 39 barcode + handwritten signature, DOCX, XLSX, CSV, TXT) in `test/e2e/fixtures/` (gitignored) and runs 26 live checks against a running LokyProxy instance.
+Runs the **real** `buildServer()` pipeline against an in-memory mock upstream so you can inspect the **exact outbound JSON payload and redacted PNGs** that would be sent to an LLM—with zero external network calls:
 
 ```bash
-# Reads LOKY_TOKEN (or falls back to PROXY_AUTH_TOKEN) from .env
-yarn test:e2e
+# Node-only fallback (Tesseract.js text redaction + PDF visual comparison)
+yarn demo
+open demo-output/index.html
+```
 
-# Generate only the synthetic fixture files
+To verify **full production parity** including **`[QR_1]` / barcode** and **`[SIGNATURE_1]`** redaction via the Python `docproc` sidecar:
+
+```bash
+# Terminal 1 (add --platform linux/amd64 on Apple Silicon Macs to use prebuilt wheels)
+docker build --platform linux/amd64 -t loky-docproc ./docproc
+docker run --platform linux/amd64 --rm -p 127.0.0.1:8000:8000 loky-docproc
+
+# Terminal 2
+DOCPROC_URL=http://127.0.0.1:8000 yarn demo
+open demo-output/index.html
+```
+
+Outputs generated in `demo-output/` (gitignored):
+- `index.html` — self-contained, print-ready comparison report (**Original** vs **Exact Outbound Payload** vs **Re-identified Response**) for text, PDF, image, XLSX, and DOCX.
+- `compare_factura_imagen.png` — side-by-side redacted invoice PNG (with EXIF stripping).
+- `compare_contrato_pdf_visual.png` — side-by-side PDF `visual_images` comparison PNG.
+
+#### Level 3 — Live End-to-End (E2E) Suite (26 checks)
+
+`test/e2e/` contains `generate_fixtures.mjs` (10 GDPR-safe synthetic documents: digital/scanned/encrypted PDF, PNG invoice, EXIF-tagged JPEG, PNG with Code 39 barcode + handwritten signature, DOCX, XLSX, CSV, TXT) and `run_e2e.mjs` (26 checks covering health, auth, SSRF/audio/encrypted-PDF fail-closed guards, text + SSE streaming, Redis multi-turn/multi-tenant isolation, attachments, and concurrency).
+
+> Note: Check `[1.1]` asserts `store === "redis"` and `attachments.engine === "docproc"`, so run the full 26-check suite against the Docker Compose stack (locally or on a VPS) rather than single-process `yarn dev`.
+
+```bash
+# Against local Docker Compose (add REDIS_PASSWORD and WEBUI_SECRET_KEY if using docker:up)
+docker compose -f docker-compose.api.yml up -d --build
+# In another terminal (uses LOKY_TOKEN or falls back to PROXY_AUTH_TOKEN from .env):
+LOKY_URL=http://127.0.0.1:3000 LOKY_MODEL=gemini-3.5-flash-lite yarn test:e2e
+
+# Against a deployed HTTPS VPS instance
+LOKY_URL=https://proxy.yourdomain.com LOKY_TOKEN=your_prod_token yarn test:e2e
+
+# Generate only the synthetic fixture files (saved to gitignored test/e2e/fixtures/)
 yarn test:e2e:fixtures
 ```
 
-Optional environment variables:
+Environment variables for `yarn test:e2e`:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `LOKY_URL` | `https://lokyproxy.floogic.com` | Target LokyProxy base URL |
+| `LOKY_URL` | `https://lokyproxy.floogic.com` | Target LokyProxy base URL (set to `http://127.0.0.1:3000` or your own deployed HTTPS URL) |
 | `LOKY_TOKEN` | `PROXY_AUTH_TOKEN` from `.env` | Bearer token for the target instance |
 | `LOKY_MODEL` | `gemini-3.5-flash-lite` | Upstream model used during live requests |
-| `LOKY_RUN_ID` | current timestamp | Prefix for `X-Session-Id` so each run bypasses the Redis attachment cache (also makes it easy to filter in logs/Dozzle) |
+| `LOKY_RUN_ID` | current timestamp | Prefix for `X-Session-Id` so each run bypasses the Redis attachment cache and is easy to filter in logs |
 
 ### Full Local Stack with Docker Compose
 
@@ -408,6 +452,7 @@ curl http://localhost:3000/v1/chat/completions \
 
 - **[Architecture](docs/ARCHITECTURE.md)** — Hybrid pipeline internals, precedence order, NER alignment, and split-safe SSE buffering.
 - **[Dokploy Deployment](docs/DEPLOYMENT_DOKPLOY.md)** — Private Redis, persistent ONNX volume, `node:22-slim`, Traefik HTTPS, and post-deploy checks.
+- **[Next Improvements](docs/NEXT_IMPROVEMENTS.md)** — Roadmap for Bring-Your-Own-Document local evaluation and multi-provider routing (OpenAI, Gemini, Claude) with per-request BYOK tokens.
 - **[Phase 3: Spanish NER Fine-Tuning & Documents](docs/PHASE_3_FINETUNING.md)** — Base model selection, synthetic GDPR-safe dataset, ONNX `q8` export, acceptance metrics, and local PDF/OCR vs. multimodal document handling.
 - **[Security & Privacy (GDPR)](SECURITY.md)** — Implemented guarantees, known limitations, and production hardening checklist.
 
